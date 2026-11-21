@@ -24,7 +24,7 @@ internal static class ProtobufOtlpMetricSerializer
     [ThreadStatic]
     private static Stack<List<Metric>>? metricListPool;
     [ThreadStatic]
-    private static Dictionary<string, List<Metric>>? scopeMetricsList;
+    private static Dictionary<MeterInstrumentationScope, List<Metric>>? scopeMetricsList;
 
     // The scopes in the order they are serialized in, which is the order of their
     // first metric in the batch. A batch written as several requests is grouped
@@ -128,14 +128,24 @@ internal static class ProtobufOtlpMetricSerializer
         // would merge it into the next export on this thread.
         try
         {
+            // Note: Consecutive metrics very often come from the same meter, so
+            // the previous lookup is reused while the meter stays the same.
+            MeterInstrumentationScope lastScope = default;
+            List<Metric>? metrics = null;
+
             foreach (var metric in batch)
             {
-                var metricName = metric.MeterName;
-                if (!scopeMetricsList.TryGetValue(metricName, out var metrics))
+                var scope = new MeterInstrumentationScope(metric);
+                if (metrics == null || !scope.IsSameMeterAs(in lastScope))
                 {
-                    metrics = metricListPool.Count > 0 ? metricListPool.Pop() : [];
-                    scopeMetricsList[metricName] = metrics;
-                    scopeMetricsOrder.Add(metrics);
+                    if (!scopeMetricsList.TryGetValue(scope, out metrics))
+                    {
+                        metrics = metricListPool.Count > 0 ? metricListPool.Pop() : [];
+                        scopeMetricsList[scope] = metrics;
+                        scopeMetricsOrder.Add(metrics);
+                    }
+
+                    lastScope = scope;
                 }
 
                 metrics.Add(metric);
