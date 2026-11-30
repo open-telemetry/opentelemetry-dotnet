@@ -199,8 +199,13 @@ public class OtlpRetryTests
                 Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(throttleDelay),
                 StatusCode.ResourceExhausted));
 
-        Assert.True(OtlpRetry.TryGetGrpcRetryResult(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult));
-        Assert.True(retryResult.Throttled);
+        var hasRetryResult = OtlpRetry.TryGetGrpcRetryResult(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult);
+        Assert.True(
+            hasRetryResult,
+            $"Expected a retry result for status '{response.Status?.StatusCode}' with a 30-day retry-after header, but none was produced.");
+        Assert.True(
+            retryResult.Throttled,
+            $"Expected the 30-day retry-after header to be reported as throttled, but RetryDelay was '{retryResult.RetryDelay}' and NextRetryDelayMilliseconds was {retryResult.NextRetryDelayMilliseconds}.");
         Assert.Equal(throttleDelay, retryResult.RetryDelay);
         Assert.Equal(5000, retryResult.NextRetryDelayMilliseconds);
     }
@@ -218,8 +223,13 @@ public class OtlpRetryTests
             response: httpResponse,
             exception: null);
 
-        Assert.True(OtlpRetry.TryGetHttpRetryResult(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult));
-        Assert.True(retryResult.Throttled);
+        var hasRetryResult = OtlpRetry.TryGetHttpRetryResult(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult);
+        Assert.True(
+            hasRetryResult,
+            $"Expected a retry result for status '{HttpStatusCode.ServiceUnavailable}' with a 30-day Retry-After header, but none was produced.");
+        Assert.True(
+            retryResult.Throttled,
+            $"Expected the 30-day Retry-After header to be reported as throttled, but RetryDelay was '{retryResult.RetryDelay}' and NextRetryDelayMilliseconds was {retryResult.NextRetryDelayMilliseconds}.");
         Assert.Equal(throttleDelay, retryResult.RetryDelay);
         Assert.Equal(5000, retryResult.NextRetryDelayMilliseconds);
     }
@@ -242,7 +252,9 @@ public class OtlpRetryTests
                 {
                     for (var j = 0; j < 200; j++)
                     {
-                        Assert.True(OtlpRetry.TryGetGrpcRetryResult(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult));
+                        Assert.True(
+                            OtlpRetry.TryGetGrpcRetryResult(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult),
+                            $"Expected a retry result for status Unavailable (iteration {j}).");
                         Assert.False(retryResult.Throttled);
                         Assert.InRange(retryResult.RetryDelay, TimeSpan.Zero, TimeSpan.FromMilliseconds(OtlpRetry.InitialBackoffMilliseconds - 1));
                         Assert.Equal(1500, retryResult.NextRetryDelayMilliseconds);
