@@ -131,7 +131,7 @@ internal static class Generators
                 activity.AddLink(new ActivityLink(context, linkTags));
             }
 
-            activity.SetStatus(status ?? ActivityStatusCodes.Sample(numberOfSamples: 1, size: size).First());
+            activity.SetStatus(status ?? ActivityStatusCodes.Sample(numberOfSamples: 1, size).First());
 
             return Gen.Constant(activity);
         });
@@ -151,7 +151,7 @@ internal static class Generators
                 attributes[$"resource.attr.{i}"] = $"value_{i}";
             }
 
-            var schemaUrl = SchemaUrls.Sample(numberOfSamples: 1, size: size).First();
+            var schemaUrl = SchemaUrls.Sample(numberOfSamples: 1, size).First();
 
             return Gen.Constant(Resource.Empty.Merge(new Resource(attributes, schemaUrl)));
         });
@@ -238,7 +238,7 @@ internal static class Generators
         {
             var logRecord = LogRecordSharedPool.Current.Rent();
 
-            logRecord.Severity = severity ?? LogRecordSeverities.Sample(numberOfSamples: 1, size: size).First();
+            logRecord.Severity = severity ?? LogRecordSeverities.Sample(numberOfSamples: 1, size).First();
             logRecord.Timestamp = DateTime.UtcNow;
 
             // Add attributes
