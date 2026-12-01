@@ -750,21 +750,21 @@ public sealed class PrometheusCollectionManagerTests
             using var stalled = manager.BeginResponseWrite(cachedResponse);
 
             elapsed = TimeSpan.FromSeconds(20);
-            progressing.RecordProgress();
+            progressing.RecordProgress(response.View.Count / 2);
 
             var idleTimeout = TimeSpan.FromSeconds(3);
-            progressing.CancelIfIdle(elapsed + TimeSpan.FromSeconds(2), idleTimeout);
-            stalled.CancelIfIdle(elapsed + TimeSpan.FromSeconds(2), idleTimeout);
+            progressing.CheckForCancellation(elapsed + TimeSpan.FromSeconds(2), idleTimeout, checkWriteRate: false);
+            stalled.CheckForCancellation(elapsed + TimeSpan.FromSeconds(2), idleTimeout, checkWriteRate: false);
 
             Assert.False(progressing.CancellationToken.IsCancellationRequested);
             Assert.True(stalled.CancellationToken.IsCancellationRequested);
 
-            progressing.CancelIfIdle(elapsed + idleTimeout, idleTimeout);
+            progressing.CheckForCancellation(elapsed + idleTimeout, idleTimeout, checkWriteRate: false);
 
             Assert.True(progressing.CancellationToken.IsCancellationRequested);
 
             progressing.Dispose();
-            progressing.CancelIfIdle(elapsed + TimeSpan.FromSeconds(10), idleTimeout);
+            progressing.CheckForCancellation(elapsed + TimeSpan.FromSeconds(10), idleTimeout, checkWriteRate: false);
         }
         finally
         {
@@ -836,6 +836,154 @@ public sealed class PrometheusCollectionManagerTests
     }
 
     [Fact]
+    public async Task BufferProgressChecksDoNotUseCollectionRetries()
+    {
+        using var meter = CreateMeter();
+        using var provider = CreateMeterProviderWithCache(meter, 0);
+
+#pragma warning disable CA2000 // MeterProvider owns exporter lifecycle
+        var exporter = GetExporter(provider);
+#pragma warning restore CA2000 // MeterProvider owns exporter lifecycle
+
+        var manager = exporter.CollectionManager;
+        UseManualClock(exporter, static () => TimeSpan.Zero);
+        meter.CreateCounter<int>("counter_int").Add(100);
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(TimeSpan.FromMinutes(1));
+        var protocol = GetProtocol(openMetricsRequested: false);
+        var first = await EnterCollectAsync(exporter, protocol, scrapeTimeout: null, cts.Token);
+        PrometheusCollectionManager.CollectionResponse second = default;
+        PrometheusCollectionManager.CollectionResponse fresh = default;
+
+        try
+        {
+            Assert.True(first.Succeeded);
+            using var writer = manager.BeginResponseWrite(first);
+            writer.RecordProgress(first.View.Count / 2);
+            second = await EnterCollectAsync(exporter, protocol, scrapeTimeout: null, cts.Token);
+            Assert.True(second.Succeeded);
+
+            var checks = 0;
+            var checkedProgress = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            manager.GetElapsedTime = () =>
+            {
+                // Wait for more progress checks than the collection retry budget allows.
+                if (Interlocked.Increment(ref checks) == 1100)
+                {
+                    checkedProgress.TrySetResult(true);
+                }
+
+                // Hold the manual clock just before the one-second idle deadline.
+                return TimeSpan.FromMilliseconds(999);
+            };
+
+            var waiting = EnterCollectAsync(exporter, protocol, TimeSpan.FromSeconds(2), cts.Token);
+            var completed = await Task.WhenAny(checkedProgress.Task, waiting);
+
+            writer.Dispose();
+            manager.ExitCollect(first);
+            first = default;
+            fresh = await waiting;
+
+            Assert.Same(checkedProgress.Task, completed);
+            Assert.False(writer.CancellationToken.IsCancellationRequested);
+            Assert.True(fresh.Succeeded);
+        }
+        finally
+        {
+            manager.ExitCollect(first);
+            manager.ExitCollect(second);
+            manager.ExitCollect(fresh);
+        }
+
+        Assert.Equal(0, manager.ActiveReaderCount);
+    }
+
+    [Theory]
+    [InlineData(4_000, 1, false)] // Still within the grace period.
+    [InlineData(6_000, 4, false)] // On pace with completed slices.
+    [InlineData(5_800, 3, false)] // On pace with one more slice in flight.
+    [InlineData(6_000, 1, true)] // Behind the write budget.
+    [InlineData(10_000, 5, true)] // The total write budget has elapsed.
+    public async Task EnterCollectCancelsOnlyOverdueWritersOfTheOlderResponse(
+        int writerAgeMilliseconds,
+        int completedSlices,
+        bool expectCancellation)
+    {
+        using var meter = CreateMeter();
+        using var provider = CreateMeterProviderWithCache(meter, 0);
+
+#pragma warning disable CA2000 // MeterProvider owns exporter lifecycle
+        var exporter = GetExporter(provider);
+#pragma warning restore CA2000 // MeterProvider owns exporter lifecycle
+
+        var manager = exporter.CollectionManager;
+        var elapsed = TimeSpan.Zero;
+        UseManualClock(exporter, () => elapsed);
+
+        var sliceSize = PrometheusExporter.MaximumResponseWriteSize;
+        var payloadSize = (5 * sliceSize) + (sliceSize / 2);
+        meter.CreateCounter<int>("counter_int").Add(
+            100,
+            new KeyValuePair<string, object?>("label", new string('x', payloadSize)));
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(10));
+        var protocol = GetProtocol(openMetricsRequested: false);
+        var first = await EnterCollectAsync(exporter, protocol, scrapeTimeout: null, cts.Token);
+        PrometheusCollectionManager.CollectionResponse second = default;
+        PrometheusCollectionManager.CollectionResponse fresh = default;
+
+        try
+        {
+            Assert.True(first.Succeeded);
+            Assert.InRange(first.View.Count, payloadSize, 6 * sliceSize);
+            using var firstWriter = manager.BeginResponseWrite(first);
+            elapsed = TimeSpan.FromSeconds(1);
+            second = await EnterCollectAsync(exporter, protocol, scrapeTimeout: null, cts.Token);
+            Assert.True(second.Succeeded);
+            using var secondWriter = manager.BeginResponseWrite(second);
+            var secondPayload = second.View.ToArray();
+
+            // Complete each slice separately, with the last one inside the idle window.
+            var lastWriteMilliseconds = writerAgeMilliseconds - 500;
+            for (var slice = 1; slice <= completedSlices; slice++)
+            {
+                elapsed = TimeSpan.FromMilliseconds(lastWriteMilliseconds * slice / completedSlices);
+                firstWriter.RecordProgress(sliceSize);
+            }
+
+            elapsed = TimeSpan.FromMilliseconds(writerAgeMilliseconds);
+            secondWriter.RecordProgress(sliceSize);
+
+            var waiting = EnterCollectAsync(exporter, protocol, TimeSpan.FromSeconds(2), cts.Token);
+            var waitedForReader = !waiting.IsCompleted;
+
+            firstWriter.Dispose();
+            manager.ExitCollect(first);
+            first = default;
+            fresh = await waiting;
+
+            Assert.Equal(expectCancellation, firstWriter.CancellationToken.IsCancellationRequested);
+            Assert.False(secondWriter.CancellationToken.IsCancellationRequested);
+            Assert.True(waitedForReader, "The older buffer must remain leased until its reader exits.");
+            Assert.True(fresh.Succeeded);
+            Assert.False(fresh.FromCache);
+            Assert.NotSame(second.View.Array, fresh.View.Array);
+            Assert.Equal(secondPayload, second.View.ToArray());
+        }
+        finally
+        {
+            manager.ExitCollect(first);
+            manager.ExitCollect(second);
+            manager.ExitCollect(fresh);
+        }
+
+        Assert.Equal(0, manager.ActiveReaderCount);
+    }
+
+    [Fact]
     public async Task ResponseWriterCancellationDoesNotHoldLocksWhileInvokingCallbacks()
     {
         using var meter = CreateMeter();
@@ -863,7 +1011,7 @@ public sealed class PrometheusCollectionManagerTests
                 disposedDuringCallback = disposing.Wait(TimeSpan.FromSeconds(5));
             });
 
-            writer.CancelIfIdle(TimeSpan.MaxValue, TimeSpan.FromSeconds(1));
+            writer.CheckForCancellation(TimeSpan.MaxValue, TimeSpan.FromSeconds(1), checkWriteRate: false);
 
             Assert.True(disposedDuringCallback, "Disposing a writer deadlocked with cancellation.");
             Assert.True(writer.CancellationToken.IsCancellationRequested);
@@ -1230,6 +1378,372 @@ public sealed class PrometheusCollectionManagerTests
 
             Assert.Equal(2 + interval, collectCount());
         }
+    }
+
+    [Fact]
+    public async Task EnterCollectReleasesBuffersOfProtocolsWhichAreNoLongerRequested()
+    {
+        const int InitialSize = PrometheusExporterOptions.InitialScrapeResponseSizeBytes;
+
+        using var meter = CreateMeter();
+        using var provider = CreateMeterProviderWithCache(meter, scrapeResponseCacheDurationMilliseconds: 300);
+#pragma warning disable CA2000 // MeterProvider owns exporter lifecycle
+        var exporter = GetExporter(provider);
+#pragma warning restore CA2000 // MeterProvider owns exporter lifecycle
+
+        var elapsed = TimeSpan.Zero;
+        UseManualClock(exporter, () => elapsed);
+
+        meter.CreateCounter<int>("counter_int").Add(100);
+
+        var prometheusProtocol = GetProtocol(openMetricsRequested: false);
+        var openMetricsProtocol = GetProtocol(openMetricsRequested: true);
+
+        async Task ScrapeAsync(PrometheusProtocol protocol, TimeSpan at)
+        {
+            elapsed = at;
+            await ScrapeAndExitAsync(exporter, protocol);
+        }
+
+        await ScrapeAsync(prometheusProtocol, TimeSpan.Zero);
+        await ScrapeAsync(openMetricsProtocol, TimeSpan.FromMilliseconds(100));
+
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        // A format which was requested less than 5 minutes ago keeps its buffers
+        await ScrapeAsync(prometheusProtocol, TimeSpan.FromMinutes(4));
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        // The time is counted from its most recent request
+        await ScrapeAsync(openMetricsProtocol, TimeSpan.FromMinutes(4.5));
+        await ScrapeAsync(prometheusProtocol, TimeSpan.FromMinutes(5.2));
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        // Once it has not been requested for 5 minutes, its buffers are released
+        await ScrapeAsync(prometheusProtocol, TimeSpan.FromMinutes(10));
+        Assert.Equal(InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        // The buffers are allocated again if the format is requested again
+        await ScrapeAsync(openMetricsProtocol, TimeSpan.FromMinutes(11));
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+    }
+
+    [Fact]
+    public async Task EnterCollectSharesCollectionsAgainAfterProtocolSkippedAnInterval()
+    {
+        const int InitialSize = PrometheusExporterOptions.InitialScrapeResponseSizeBytes;
+
+        using var meter = CreateMeter();
+        using var provider = CreateMeterProviderWithCache(meter, scrapeResponseCacheDurationMilliseconds: 300);
+#pragma warning disable CA2000 // MeterProvider owns exporter lifecycle
+        var exporter = GetExporter(provider);
+#pragma warning restore CA2000 // MeterProvider owns exporter lifecycle
+
+        var elapsed = TimeSpan.Zero;
+        UseManualClock(exporter, () => elapsed);
+
+        var collectCount = CountCollections(exporter);
+
+        meter.CreateCounter<int>("counter_int").Add(100);
+
+        var prometheusProtocol = GetProtocol(openMetricsRequested: false);
+        var openMetricsProtocol = GetProtocol(openMetricsRequested: true);
+
+        async Task<PrometheusCollectionManager.CollectionResponse> ScrapeAsync(PrometheusProtocol protocol, TimeSpan at)
+        {
+            elapsed = at;
+            return await ScrapeAndExitAsync(exporter, protocol);
+        }
+
+        // Two scrapers poll together every 10 minutes, which is longer than the time a format is retained
+        static TimeSpan Interval(int count) => TimeSpan.FromMinutes(10 * count);
+
+        var offset = TimeSpan.FromMilliseconds(1);
+
+        var response = await ScrapeAsync(prometheusProtocol, TimeSpan.Zero);
+        Assert.False(response.FromCache, "Response was served from the cache.");
+
+        response = await ScrapeAsync(openMetricsProtocol, offset);
+        Assert.False(response.FromCache, "Response was served from the cache.");
+        Assert.Equal(2, collectCount());
+
+        response = await ScrapeAsync(prometheusProtocol, Interval(1));
+        Assert.False(response.FromCache, "Response was served from the cache.");
+
+        response = await ScrapeAsync(openMetricsProtocol, Interval(1) + offset);
+        Assert.True(response.FromCache, "Response was not served from the cache.");
+        Assert.Equal(3, collectCount());
+
+        // One of them then does not scrape for an interval, and its response is written once more
+        // for the scrape which requested it last, but not again as nobody has requested it since
+        response = await ScrapeAsync(prometheusProtocol, Interval(2));
+        Assert.False(response.FromCache, "Response was served from the cache.");
+        Assert.Equal(4, collectCount());
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        // Having not been requested for longer than it is retained, its buffers are released
+        response = await ScrapeAsync(prometheusProtocol, Interval(3));
+        Assert.False(response.FromCache, "Response was served from the cache.");
+        Assert.Equal(5, collectCount());
+        Assert.Equal(InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        // When it scrapes again it is collected for on its own, as it would have been had its buffers been kept
+        response = await ScrapeAsync(openMetricsProtocol, Interval(3) + offset);
+        Assert.False(response.FromCache, "Response was served from the cache.");
+        Assert.Equal(6, collectCount());
+
+        // After which the two share a collection again
+        response = await ScrapeAsync(prometheusProtocol, Interval(4));
+        Assert.False(response.FromCache, "Response was served from the cache.");
+
+        response = await ScrapeAsync(openMetricsProtocol, Interval(4) + offset);
+        Assert.True(response.FromCache, "Response was not served from the cache.");
+        Assert.Equal(7, collectCount());
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+    }
+
+    [Fact]
+    public async Task EnterCollectReleasesSpareBufferWhichOverlappingScrapesNoLongerNeed()
+    {
+        const int InitialSize = PrometheusExporterOptions.InitialScrapeResponseSizeBytes;
+
+        using var meter = CreateMeter();
+        using var provider = CreateMeterProviderWithCache(meter, scrapeResponseCacheDurationMilliseconds: 300);
+#pragma warning disable CA2000 // MeterProvider owns exporter lifecycle
+        var exporter = GetExporter(provider);
+#pragma warning restore CA2000 // MeterProvider owns exporter lifecycle
+
+        var elapsed = TimeSpan.Zero;
+        UseManualClock(exporter, () => elapsed);
+
+        meter.CreateCounter<int>("counter_int").Add(100);
+
+        var protocol = GetProtocol(openMetricsRequested: false);
+
+        // A second scrape collects while the response to the first is still being read
+        var firstResponse = await EnterCollectAsync(exporter, protocol);
+        PrometheusCollectionManager.CollectionResponse secondResponse;
+
+        try
+        {
+            elapsed = TimeSpan.FromSeconds(1);
+            secondResponse = await EnterCollectAsync(exporter, protocol);
+        }
+        finally
+        {
+            exporter.CollectionManager.ExitCollect(firstResponse);
+        }
+
+        exporter.CollectionManager.ExitCollect(secondResponse);
+
+        Assert.True(firstResponse.Succeeded, "The first scrape did not succeed.");
+        Assert.True(secondResponse.Succeeded, "The second scrape did not succeed.");
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        // The second buffer is kept for 5 minutes after it was last needed
+        elapsed = TimeSpan.FromMinutes(4);
+        await ScrapeAndExitAsync(exporter, protocol);
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        elapsed = TimeSpan.FromMinutes(6);
+        await ScrapeAndExitAsync(exporter, protocol);
+        Assert.Equal(InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        // Scrapes which overlap again allocate it again
+        var thirdResponse = await EnterCollectAsync(exporter, protocol);
+        PrometheusCollectionManager.CollectionResponse fourthResponse;
+
+        try
+        {
+            elapsed = TimeSpan.FromMinutes(7);
+            fourthResponse = await EnterCollectAsync(exporter, protocol);
+        }
+        finally
+        {
+            exporter.CollectionManager.ExitCollect(thirdResponse);
+        }
+
+        exporter.CollectionManager.ExitCollect(fourthResponse);
+
+        Assert.True(thirdResponse.Succeeded, "The third scrape did not succeed.");
+        Assert.True(fourthResponse.Succeeded, "The fourth scrape did not succeed.");
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+    }
+
+    [Fact]
+    public async Task EnterCollectDoesNotReleaseBuffersWhichAreStillBeingRead()
+    {
+        const int InitialSize = PrometheusExporterOptions.InitialScrapeResponseSizeBytes;
+
+        using var meter = CreateMeter();
+        using var provider = CreateMeterProviderWithCache(meter, scrapeResponseCacheDurationMilliseconds: 300);
+#pragma warning disable CA2000 // MeterProvider owns exporter lifecycle
+        var exporter = GetExporter(provider);
+#pragma warning restore CA2000 // MeterProvider owns exporter lifecycle
+
+        var elapsed = TimeSpan.Zero;
+        UseManualClock(exporter, () => elapsed);
+
+        meter.CreateCounter<int>("counter_int").Add(100);
+
+        var prometheusProtocol = GetProtocol(openMetricsRequested: false);
+        var openMetricsProtocol = GetProtocol(openMetricsRequested: true);
+        var otherProtocol = PrometheusProtocol.Fallback;
+
+        static string GetPayload(PrometheusCollectionManager.CollectionResponse response)
+            => Encoding.UTF8.GetString(response.View.Array!, response.View.Offset, response.View.Count);
+
+        // The responses of two formats are still being read when the formats have not been requested for longer than they are retained
+        var prometheusResponse = await EnterCollectAsync(exporter, prometheusProtocol);
+
+        elapsed = TimeSpan.FromSeconds(1);
+        var openMetricsResponse = await EnterCollectAsync(exporter, openMetricsProtocol);
+
+        try
+        {
+            elapsed = TimeSpan.FromMinutes(6);
+            await ScrapeAndExitAsync(exporter, otherProtocol);
+
+            // Collecting another format does not release buffers which are being read, and does not overwrite them
+            Assert.Equal(3 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+            Assert.Equal(2, exporter.CollectionManager.ActiveReaderCount);
+            Assert.Contains("counter_int_total", GetPayload(prometheusResponse), StringComparison.Ordinal);
+            Assert.Contains("counter_int", GetPayload(openMetricsResponse), StringComparison.Ordinal);
+        }
+        finally
+        {
+            exporter.CollectionManager.ExitCollect(prometheusResponse);
+            exporter.CollectionManager.ExitCollect(openMetricsResponse);
+        }
+
+        Assert.Equal(0, exporter.CollectionManager.ActiveReaderCount);
+
+        // Once they are no longer being read, the next collection releases them
+        elapsed = TimeSpan.FromMinutes(6) + TimeSpan.FromSeconds(1);
+        await ScrapeAndExitAsync(exporter, otherProtocol);
+
+        Assert.Equal(InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+    }
+
+    [Fact]
+    public async Task EnterCollectDoesNotReleaseSpareBufferWhichIsStillBeingRead()
+    {
+        const int InitialSize = PrometheusExporterOptions.InitialScrapeResponseSizeBytes;
+
+        using var meter = CreateMeter();
+        using var provider = CreateMeterProviderWithCache(meter, scrapeResponseCacheDurationMilliseconds: 300);
+#pragma warning disable CA2000 // MeterProvider owns exporter lifecycle
+        var exporter = GetExporter(provider);
+#pragma warning restore CA2000 // MeterProvider owns exporter lifecycle
+
+        var elapsed = TimeSpan.Zero;
+        UseManualClock(exporter, () => elapsed);
+
+        meter.CreateCounter<int>("counter_int").Add(100);
+
+        var protocol = GetProtocol(openMetricsRequested: false);
+        var otherProtocol = GetProtocol(openMetricsRequested: true);
+
+        // A second scrape collects while the response to the first is still being read, so two buffers are in use
+        var firstResponse = await EnterCollectAsync(exporter, protocol);
+
+        elapsed = TimeSpan.FromSeconds(1);
+        var secondResponse = await EnterCollectAsync(exporter, protocol);
+
+        var secondResponseExited = false;
+
+        try
+        {
+            Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+            // Both are still being read when the second buffer has not been needed to collect for longer than it is retained
+            elapsed = TimeSpan.FromMinutes(6);
+            await ScrapeAndExitAsync(exporter, otherProtocol);
+
+            Assert.Equal(3 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+            Assert.Equal(2, exporter.CollectionManager.ActiveReaderCount);
+
+            // The scrape which was reading it is done, so the time it is kept for counts from when it was last read
+            exporter.CollectionManager.ExitCollect(firstResponse);
+
+            elapsed = TimeSpan.FromMinutes(6) + TimeSpan.FromSeconds(1);
+            await ScrapeAndExitAsync(exporter, otherProtocol);
+
+            Assert.Equal(3 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+            Assert.Equal(1, exporter.CollectionManager.ActiveReaderCount);
+
+            exporter.CollectionManager.ExitCollect(secondResponse);
+            secondResponseExited = true;
+        }
+        finally
+        {
+            if (!secondResponseExited)
+            {
+                exporter.CollectionManager.ExitCollect(secondResponse);
+            }
+        }
+
+        // Once nothing is reading either, the format has not been requested for long enough to be released
+        elapsed = TimeSpan.FromMinutes(12);
+        await ScrapeAndExitAsync(exporter, otherProtocol);
+
+        Assert.Equal(InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+    }
+
+    [Fact]
+    public async Task EnterCollectDoesNotReleaseBuffersWhileTheirResponseIsStillCached()
+    {
+        const int InitialSize = PrometheusExporterOptions.InitialScrapeResponseSizeBytes;
+
+        using var meter = CreateMeter();
+        using var provider = CreateMeterProviderWithCache(meter, scrapeResponseCacheDurationMilliseconds: 600_000);
+#pragma warning disable CA2000 // MeterProvider owns exporter lifecycle
+        var exporter = GetExporter(provider);
+#pragma warning restore CA2000 // MeterProvider owns exporter lifecycle
+
+        var elapsed = TimeSpan.Zero;
+        UseManualClock(exporter, () => elapsed);
+
+        var collectCount = CountCollections(exporter);
+
+        meter.CreateCounter<int>("counter_int").Add(100);
+
+        var protocol = GetProtocol(openMetricsRequested: false);
+        var otherProtocol = GetProtocol(openMetricsRequested: true);
+
+        async Task<PrometheusCollectionManager.CollectionResponse> ScrapeAsync(PrometheusProtocol protocol, TimeSpan at)
+        {
+            elapsed = at;
+            return await ScrapeAndExitAsync(exporter, protocol);
+        }
+
+        var response = await ScrapeAsync(protocol, TimeSpan.Zero);
+        Assert.False(response.FromCache, "Response was served from the cache.");
+        Assert.Equal(1, collectCount());
+
+        // The format has not been requested for longer than it is retained, but its response is still cached
+        response = await ScrapeAsync(otherProtocol, TimeSpan.FromMinutes(6));
+        Assert.False(response.FromCache, "Response was served from the cache.");
+        Assert.Equal(2, collectCount());
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        // So its buffers are still there to serve it without collecting again
+        response = await ScrapeAsync(protocol, TimeSpan.FromMinutes(7));
+        Assert.True(response.FromCache, "Response was not served from the cache.");
+        Assert.Equal(2, collectCount());
+
+        // The scrape which requested it most recently arrived near a collection, so it is written once more
+        // when the other format is collected for again, which is when its response is no longer cached
+        response = await ScrapeAsync(otherProtocol, TimeSpan.FromMinutes(30));
+        Assert.False(response.FromCache, "Response was served from the cache.");
+        Assert.Equal(3, collectCount());
+        Assert.Equal(2 * InitialSize, exporter.CollectionManager.AllocatedBufferSize);
+
+        // Once that response is no longer cached either, and has not been requested since, the buffers are released
+        response = await ScrapeAsync(otherProtocol, TimeSpan.FromMinutes(41));
+        Assert.False(response.FromCache, "Response was served from the cache.");
+        Assert.Equal(4, collectCount());
+        Assert.Equal(InitialSize, exporter.CollectionManager.AllocatedBufferSize);
     }
 
     [Fact]
@@ -2737,6 +3251,12 @@ public sealed class PrometheusCollectionManagerTests
         reservedHistogram.Record(1, new KeyValuePair<string, object?>("le", "5000"));
         reservedHistogram.Record(2);
 
+        // A counter with points that only differ by a tag with an empty or no value, which is written as the same series
+        var emptyCounter = meter.CreateCounter<int>("empty_counter");
+        emptyCounter.Add(2, new KeyValuePair<string, object?>("method", "password"), new KeyValuePair<string, object?>("app.build", string.Empty));
+        emptyCounter.Add(5, new KeyValuePair<string, object?>("method", "password"));
+        emptyCounter.Add(11, new KeyValuePair<string, object?>("method", "password"), new KeyValuePair<string, object?>("app.build", null));
+
         // A counter with points that only differ by a tag that is not written, as it is the label of the name of the metric
         var reservedCounter = meter.CreateCounter<int>("reserved_counter");
         reservedCounter.Add(1, new KeyValuePair<string, object?>("__name__", "up"));
@@ -2795,12 +3315,13 @@ public sealed class PrometheusCollectionManagerTests
         Assert.Single(samples, s => s.StartsWith("surrogate_gauge", StringComparison.Ordinal));
         Assert.Single(samples, s => s.StartsWith("character_gauge", StringComparison.Ordinal));
         Assert.Single(samples, s => s.StartsWith("bytes_gauge", StringComparison.Ordinal));
-        Assert.Single(samples, s => s.StartsWith("ordered_counter_total", StringComparison.Ordinal));
+        Assert.Single(samples, s => s.StartsWith("ordered_counter_total", StringComparison.Ordinal) && s.EndsWith(" 3", StringComparison.Ordinal));
+        Assert.Single(samples, s => s.StartsWith("empty_counter_total", StringComparison.Ordinal) && s.EndsWith(" 18", StringComparison.Ordinal));
         Assert.Single(samples, s => s.StartsWith("reserved_histogram_sum", StringComparison.Ordinal));
-        Assert.Single(samples, s => s.StartsWith("reserved_counter_total", StringComparison.Ordinal));
+        Assert.Single(samples, s => s.StartsWith("reserved_counter_total", StringComparison.Ordinal) && s.EndsWith(" 3", StringComparison.Ordinal));
         Assert.DoesNotContain(samples, s => s.Contains("__name__", StringComparison.Ordinal));
-        Assert.Single(samples, s => s.StartsWith("empty_histogram_sum", StringComparison.Ordinal));
-        Assert.Single(samples, s => s.StartsWith("empty_histogram_count", StringComparison.Ordinal));
+        Assert.Single(samples, s => s.StartsWith("empty_histogram_sum", StringComparison.Ordinal) && s.EndsWith(" 3", StringComparison.Ordinal));
+        Assert.Single(samples, s => s.StartsWith("empty_histogram_count", StringComparison.Ordinal) && s.EndsWith(" 2", StringComparison.Ordinal));
     }
 
     [Theory]
