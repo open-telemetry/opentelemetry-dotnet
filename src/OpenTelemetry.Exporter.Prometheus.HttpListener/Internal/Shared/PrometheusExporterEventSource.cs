@@ -118,14 +118,14 @@ internal sealed class PrometheusExporterEventSource : EventSource, IConfiguratio
 
     [Event(
         14,
-        Message = "Metrics scrape response abandoned because it made no write progress while another scrape was waiting.",
+        Message = "Metrics scrape response abandoned to free a response buffer for another scrape.",
         Level = EventLevel.Warning)]
     public void ScrapeAbandoned()
         => this.WriteEvent(14);
 
     [Event(
         15,
-        Message = "Dropped {0} series from the scrape response, such as those of metric '{1}', because they have the same name and labels as a series that was already written. This can be caused by metric or tag names that are the same once escaped, or by metrics of different meters when scope information is disabled.",
+        Message = "Dropped {0} series from the scrape response, such as those of metric '{1}', because they have the same name and labels as a series that was already written. This can be caused by gauges with tag names that are the same once escaped or tag values that are empty, or by metrics of different meters when scope information is disabled. The points of a counter or histogram that are the same series are added together instead.",
         Level = EventLevel.Warning)]
     public void DuplicateSeriesDropped(int count, string firstMetricName)
         => this.WriteEvent(15, count, firstMetricName);

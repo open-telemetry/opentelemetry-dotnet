@@ -30,6 +30,16 @@ Notes](../../RELEASENOTES.md).
   metrics.
   ([#8154](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8154))
 
+* Fixed the values of counter and histogram points being missing from a scrape
+  response when the points are written as the same series, such as when they
+  only differ by a tag with an empty or `null` value. The values of such points
+  are now added together.
+  ([#8156](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8156))
+
+* The exporter can now cancel slow writes of an older scrape response when
+  another scrape is waiting for a response buffer.
+  ([#8168](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8168))
+
 ## 1.21.0-beta.1
 
 Released 2026-Nov-11
