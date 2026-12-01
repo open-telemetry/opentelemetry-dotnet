@@ -50,6 +50,21 @@ Notes](../../RELEASENOTES.md).
   request on its own is dropped.
   ([#8132](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8132))
 
+* Fixed the experimental disk retry feature creating the retry directory and
+  its `traces`, `metrics` and `logs` subdirectories with the default
+  permissions instead of being accessible to the current user only when
+  running on .NET on non-Windows platforms. This could also cause creating the
+  exporter to fail when the umask of the process left them writable by other
+  users. Directories that already exist are not changed, so those created by
+  earlier versions need their permissions restricted manually.
+  ([#8162](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8162))
+
+* Fixed the experimental disk retry feature creating the directories in the
+  path of the retry directory before checking the directory they are created in
+  when running on .NET on non-Windows platforms. They are now created one at a
+  time, once the directory above has passed the checks.
+  ([#8162](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8162))
+
 * **Breaking:** When running on .NET on non-Windows platforms, a directory in
   the path of the experimental disk retry directory which is writable by its
   group or by other users is no longer accepted even if it has the sticky bit
