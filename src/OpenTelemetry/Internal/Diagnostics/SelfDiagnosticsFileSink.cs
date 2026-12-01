@@ -61,13 +61,9 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
 
     private readonly string logDirectory;
 
-    // The paths of the files that sinks sharing this record created under bounded retention and
-    // have not pruned yet, compared exactly. It is owned by whoever creates the sinks (see
-    // SelfDiagnosticsSinkManager) and passed to each one, so that a recreated sink only takes over
-    // files that an earlier sink created: the log directory may be shared with other users, so a
-    // file whose name matches the series is not necessarily one of ours. A sink recreated for the
-    // same directory under another spelling leaves the earlier files alone rather than taking
-    // them over. Guarded by itself: the sink being replaced can still be rolling over.
+    // The paths of the files created under bounded retention that have not been pruned yet,
+    // shared by the sinks of one SelfDiagnosticsSinkManager. Only these files are retained and
+    // pruned. Accessed from the dispatcher's pump thread only.
     private readonly HashSet<string> createdFiles;
     private readonly long fileSizeLimitBytes;
     private readonly int maxRetainedFiles;
@@ -394,35 +390,22 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
                 }
                 else
                 {
-                    // Seed bounded retention across sink recreations (e.g. hot-reload). Every
-                    // matching name moves the index series on so that it is stepped over, but
-                    // only the files that were created by a sink that shared the record of
-                    // created files, and that are still there, are retained: anything else in
-                    // the directory is not ours to count or to delete.
-                    var existingPaths = new List<string>();
+                    // Seed bounded retention across sink recreations (e.g. hot-reload) with the
+                    // files that are still there and were created under bounded retention.
+                    // Every matching name moves the index on, so that it is stepped over.
+                    var retained = new List<string>();
 
                     foreach (var existing in existingFiles)
                     {
                         this.fileIndex = Math.Max(this.fileIndex, ParseSeedIndex(existing));
-                        existingPaths.Add(existing);
+
+                        if (this.createdFiles.Contains(existing))
+                        {
+                            retained.Add(existing);
+                        }
                     }
 
-                    // The listing succeeded, so a file of this series recorded for this
-                    // directory that is not in it was removed by something else: forget it, so
-                    // the record does not grow with every log removed between recreations.
-                    // Records for other directories are not touched.
-                    var existingSet = new HashSet<string>(existingPaths, StringComparer.Ordinal);
-                    var seriesPrefix = Path.Combine(this.logDirectory, $"otel-dotnet-{ProcessIdentity}-");
-
-                    lock (this.createdFiles)
-                    {
-                        this.createdFiles.RemoveWhere(
-                            path => path.StartsWith(seriesPrefix, StringComparison.Ordinal) && !existingSet.Contains(path));
-
-                        existingPaths.RemoveAll(path => !this.createdFiles.Contains(path));
-                    }
-
-                    this.retainedFiles.AddRange(existingPaths.OrderBy(GetLastWriteTimeUtcOrMinValue));
+                    this.retainedFiles.AddRange(retained.OrderBy(GetLastWriteTimeUtcOrMinValue));
                 }
 
                 this.retentionSeeded = true;
@@ -461,23 +444,14 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
 
             if (this.maxRetainedFiles > 0)
             {
-                lock (this.createdFiles)
-                {
-                    this.createdFiles.Add(filePath);
-                }
-
+                this.createdFiles.Add(filePath);
                 this.retainedFiles.Add(filePath);
                 this.PruneOldFiles();
             }
             else
             {
-                // A file written under unlimited retention is never counted or pruned, even
-                // if its name was registered by an earlier bounded sink whose file of that
-                // name has since been removed, letting the series reuse the name.
-                lock (this.createdFiles)
-                {
-                    this.createdFiles.Remove(filePath);
-                }
+                // The name may have been recorded for a file that has since been removed.
+                this.createdFiles.Remove(filePath);
             }
 
             this.WriteFilePrologue();
@@ -582,11 +556,7 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
                     File.Delete(oldest);
                 }
 
-                lock (this.createdFiles)
-                {
-                    this.createdFiles.Remove(oldest);
-                }
-
+                this.createdFiles.Remove(oldest);
                 this.retainedFiles.RemoveAt(index);
             }
             catch

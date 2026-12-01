@@ -37,7 +37,8 @@ Notes](../../RELEASENOTES.md).
 
 * Fixed the self-diagnostics file sink counting files it did not create
   towards `MaxRetainedFiles` when their names matched its log file names.
-  Files written while retention was unlimited are no longer counted either.
+  Log files written while `MaxRetainedFiles` was `0` (unlimited) are no longer
+  pruned if a positive limit is configured later.
   ([#8159](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8159))
 
 ## 1.21.0

@@ -514,43 +514,28 @@ public sealed class SelfDiagnosticsFileSinkTests : IDisposable
     }
 
     [Fact]
-    public void Retention_ForgetsFilesRemovedByOtherMeansBeforeRecreation()
+    public void Retention_SeededAcrossSinkRecreation_WithTrailingDirectorySeparator()
     {
-        using var otherDirectory = new TemporaryDirectory();
-        string otherFile;
+        string firstFile;
 
-        using (var other = new SelfDiagnosticsFileSink(
-            otherDirectory.Path,
+        using (var first = this.CreateSink(maxRetainedFiles: 1))
+        {
+            firstFile = first.CurrentFilePath!;
+        }
+
+        using (var second = new SelfDiagnosticsFileSink(
+            this.tempDirectory.Path + Path.DirectorySeparatorChar,
             fileSizeLimitKilobytes: 10_240,
-            maxRetainedFiles: 2,
+            maxRetainedFiles: 1,
             preambleFactory: null,
             retryInterval: TimeSpan.Zero,
             announceLogFile: false,
             createdFiles: this.createdFiles))
         {
-            otherFile = other.CurrentFilePath!;
+            Assert.True(second.IsActive, "expected the sink to open a file");
         }
 
-        for (var recreation = 0; recreation < 5; recreation++)
-        {
-            string path;
-
-            using (var sink = this.CreateSink(maxRetainedFiles: 2))
-            {
-                path = sink.CurrentFilePath!;
-            }
-
-            // Something else keeps only the newest log between recreations.
-            foreach (var file in Directory.GetFiles(this.tempDirectory.Path).Where(file => file != path))
-            {
-                File.Delete(file);
-            }
-        }
-
-        // Only the file that is still there, and the one the last sink was seeded with, are
-        // recorded for the directory, and the record of the other directory is left alone.
-        Assert.Equal(2, this.createdFiles.Count(path => path.StartsWith(this.tempDirectory.Path, StringComparison.Ordinal)));
-        Assert.Contains(otherFile, this.createdFiles);
+        Assert.False(File.Exists(firstFile), "expected the earlier file to be taken over and pruned");
     }
 
     [Fact]

@@ -562,7 +562,10 @@ untouched and the file is opened immediately with a unique identifier added
 before the index instead, for example
 `otel-dotnet-{pid}-{processName}-{processStartTime}-{unique}-{index}.log`.
 When `MaxRetainedFiles` is positive, opening a new file after that limit is
-reached deletes the oldest. Setting `FileSizeLimitKilobytes` to `0` produces a
+reached deletes the oldest. Only files that the process created while
+`MaxRetainedFiles` was positive are deleted: files written while it was `0`
+(unlimited), and any other files in the directory, are not pruned if a positive
+limit is configured later. Setting `FileSizeLimitKilobytes` to `0` produces a
 single unbounded file.
 
 > [!NOTE]
