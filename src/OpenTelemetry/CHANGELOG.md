@@ -23,6 +23,13 @@ Notes](../../RELEASENOTES.md).
   another process is no longer treated as the file having been removed.
   ([#8158](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8158))
 
+* Added `Sdk.DefaultTextMapPropagator` to expose the SDK's default
+  `TextMapPropagator`.
+  ([#8129](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8129))
+
+* Improved metric recording resilience to hash collisions between tag values.
+  ([#8167](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8167))
+
 * Fixed the self-diagnostics file sink dropping entries for 30 seconds when
   the name of its next log file was already in use. It now opens a file with a
   different name immediately.
