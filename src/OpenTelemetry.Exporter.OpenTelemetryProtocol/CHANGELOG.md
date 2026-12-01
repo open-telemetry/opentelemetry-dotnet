@@ -37,6 +37,43 @@ Notes](../../RELEASENOTES.md).
   list, is now left out of that log record, and is counted as dropped.
   ([#8143](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8143))
 
+* Fixed the experimental disk retry feature resending stored requests without
+  suppressing instrumentation, so that the exporter's own requests could be
+  traced and exported by the application's exporters.
+  ([#8164](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8164))
+
+* Fixed `OtlpMetricExporter` dropping every collection once the metrics did not
+  fit in a single request of `OtlpExporterOptions.MaxRequestSizeBytes`, which
+  with cumulative temporality stopped the export of all metrics until the
+  process was restarted. Such a batch is now sent as several requests, each cut
+  at the end of a metric point, and only a metric point which does not fit in a
+  request on its own is dropped.
+  ([#8132](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8132))
+
+* Fixed the experimental disk retry feature creating the retry directory and
+  its `traces`, `metrics` and `logs` subdirectories with the default
+  permissions instead of being accessible to the current user only when
+  running on .NET on non-Windows platforms. This could also cause creating the
+  exporter to fail when the umask of the process left them writable by other
+  users. Directories that already exist are not changed, so those created by
+  earlier versions need their permissions restricted manually.
+  ([#8162](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8162))
+
+* Fixed the experimental disk retry feature creating the directories in the
+  path of the retry directory before checking the directory they are created in
+  when running on .NET on non-Windows platforms. They are now created one at a
+  time, once the directory above has passed the checks.
+  ([#8162](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8162))
+
+* **Breaking:** When running on .NET on non-Windows platforms, a directory in
+  the path of the experimental disk retry directory which is writable by its
+  group or by other users is no longer accepted even if it has the sticky bit
+  set (such as `/tmp`), and a directory or symbolic link whose owner cannot be
+  determined is no longer accepted. Use a directory which only the
+  application's user can write to, or disable the checks by setting
+  `OTEL_DOTNET_EXPERIMENTAL_OTLP_DISK_RETRY_CHECK_PERMISSIONS` to `false`.
+  ([#8160](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8160))
+
 ## 1.21.0
 
 Released 2026-Nov-11
