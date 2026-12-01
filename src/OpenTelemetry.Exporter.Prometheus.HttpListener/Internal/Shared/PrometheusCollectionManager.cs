@@ -22,6 +22,8 @@ internal sealed class PrometheusCollectionManager
     // looping forever.
     private const int MaxCollectAttempts = 1024;
 
+    private static readonly TimeSpan BufferRetentionPeriod = TimeSpan.FromMinutes(5);
+
     private readonly ConcurrentDictionary<PrometheusProtocol, PrometheusProtocolState> protocolStates = new();
 
     private readonly PrometheusExporter exporter;
@@ -82,6 +84,25 @@ internal sealed class PrometheusCollectionManager
         }
     }
 
+    /// <summary>
+    /// Gets the total size of the response buffers which are allocated, across all
+    /// protocols. Exposed for tests, which use it to tell when buffers have been released.
+    /// </summary>
+    internal long AllocatedBufferSize
+    {
+        get
+        {
+            long size = 0;
+
+            foreach (var state in this.protocolStates.Values)
+            {
+                size += state.GetAllocatedBufferSize();
+            }
+
+            return size;
+        }
+    }
+
 #if NET
     public ValueTask<CollectionResponse> EnterCollect(in PrometheusProtocol protocol, CancellationToken cancellationToken = default)
 #else
@@ -132,7 +153,7 @@ internal sealed class PrometheusCollectionManager
     internal ResponseWriter BeginResponseWrite(in CollectionResponse response)
     {
         Debug.Assert(response.Buffer is not null, "Only a leased response can be written.");
-        return new ResponseWriter(this, response.Buffer!);
+        return new ResponseWriter(this, response.Buffer!, response.View.Count);
     }
 
 #if !NET
@@ -206,7 +227,9 @@ internal sealed class PrometheusCollectionManager
             {
                 var state = this.GetProtocolState(protocol);
 
-                state.OnRequested(this.IsNearCollection());
+                var elapsed = this.GetElapsedTime();
+
+                state.OnRequested(this.IsNearCollection(elapsed), elapsed);
 
                 // If we are within {ScrapeResponseCacheDurationMilliseconds} of the
                 // last successful collect, return the previous view.
@@ -299,8 +322,8 @@ internal sealed class PrometheusCollectionManager
                 {
                     // Both buffers are leased and any cached response has expired. Wait for
                     // capacity rather than returning stale metrics or overwriting leased bytes.
-                    // The asynchronous wait can cancel idle response writers, but a buffer only
-                    // becomes reusable after their ExitCollect calls have actually released it.
+                    // The asynchronous wait can cancel idle or slow response writers. A buffer
+                    // becomes reusable after their ExitCollect calls have released it.
                     if (state.GetBufferFreedTask() is { } bufferFreedTask)
                     {
                         return CollectStep.WaitingForBuffer(bufferFreedTask);
@@ -416,12 +439,15 @@ internal sealed class PrometheusCollectionManager
                 this.collectionContext = null;
             }
 
-            this.lastCollectionCompletedElapsed = this.GetElapsedTime();
+            var completedElapsed = this.GetElapsedTime();
+            this.lastCollectionCompletedElapsed = completedElapsed;
 
             foreach (var protocol in collectionContext.FreezeProtocols())
             {
                 this.GetProtocolState(protocol).OnWritten(collectionContext.IsSpeculative(protocol));
             }
+
+            this.ReleaseIdleBuffers(completedElapsed);
         }
         finally
         {
@@ -441,7 +467,7 @@ internal sealed class PrometheusCollectionManager
         TimeSpan? writerIdleTimeout,
         CancellationToken cancellationToken)
     {
-        for (var attempt = 0; attempt < MaxCollectAttempts; attempt++)
+        for (var attempt = 0; attempt < MaxCollectAttempts;)
         {
             CollectionResult collectionResult = default;
 
@@ -462,23 +488,25 @@ internal sealed class PrometheusCollectionManager
                 }
                 else
                 {
+                    var bufferFreed = step.BufferFreedTask!;
                     if (writerIdleTimeout is { } idleTimeout)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        var delay = this.GetProtocolState(protocol).CancelIdleWriters(this.GetElapsedTime(), idleTimeout);
+                        var delay = this.GetProtocolState(protocol).CheckBlockingWriters(
+                            bufferFreed, this.GetElapsedTime(), idleTimeout);
 
                         try
                         {
 #if NET
-                            await step.BufferFreedTask!.WaitAsync(delay, cancellationToken).ConfigureAwait(false);
+                            await bufferFreed.WaitAsync(delay, cancellationToken).ConfigureAwait(false);
 #else
-                            await WaitForTask(step.BufferFreedTask!, delay, cancellationToken).ConfigureAwait(false);
+                            await WaitForTask(bufferFreed, delay, cancellationToken).ConfigureAwait(false);
 #endif
                         }
                         catch (TimeoutException)
                         {
-                            // Recheck each writer's last completed write, including writers that
-                            // started after this wait. Cancellation never releases their leases.
+                            // The caller's cancellation token bounds the progress checks on
+                            // this buffer wait. A retry is counted when collection is re-entered.
                             continue;
                         }
                     }
@@ -486,9 +514,9 @@ internal sealed class PrometheusCollectionManager
                     {
                         // Non-HTTP callers without a scrape budget only wait for readers to exit.
 #if NET
-                        await step.BufferFreedTask!.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        await bufferFreed.WaitAsync(cancellationToken).ConfigureAwait(false);
 #else
-                        await WaitForTask(step.BufferFreedTask!, cancellationToken).ConfigureAwait(false);
+                        await WaitForTask(bufferFreed, cancellationToken).ConfigureAwait(false);
 #endif
                     }
                 }
@@ -543,6 +571,7 @@ internal sealed class PrometheusCollectionManager
             // EnterCollect: when the awaited task completes synchronously the
             // continuation runs inline, so a recursive retry would grow the stack on
             // every iteration and eventually overflow under contention.
+            attempt++;
             step = this.TryEnterCollect(protocol);
 
             if (step.IsCompleted)
@@ -872,10 +901,35 @@ internal sealed class PrometheusCollectionManager
     /// <returns>
     /// <see langword="true"/> if a scrape arriving now is near a collection; otherwise <see langword="false"/>.
     /// </returns>
-    private bool IsNearCollection()
+    private bool IsNearCollection(TimeSpan elapsed)
         => this.collectionContext is not null ||
            (this.lastCollectionCompletedElapsed is { } lastCollectionCompletedElapsed &&
-            this.GetElapsedTime() - lastCollectionCompletedElapsed < this.scrapeResponseCacheDuration);
+            elapsed - lastCollectionCompletedElapsed < this.scrapeResponseCacheDuration);
+
+    /// <summary>
+    /// Releases the response buffers which no scrape has needed for <see cref="BufferRetentionPeriod"/>.
+    /// A format which has not been requested for that long is forgotten with its buffers, and a
+    /// format which is still requested gives up a second buffer which scrapes have not overlapped
+    /// for that long. This is called with the global lock held, once a collection has been written,
+    /// so no collection is writing a buffer and no scrape can start reading one while it runs.
+    /// </summary>
+    /// <param name="elapsed">The time elapsed since the manager was created.</param>
+    private void ReleaseIdleBuffers(TimeSpan elapsed)
+    {
+        foreach (var entry in this.protocolStates)
+        {
+            var state = entry.Value;
+
+            if (state.IsIdle(elapsed, BufferRetentionPeriod) && !this.IsCached(state, elapsed))
+            {
+                this.protocolStates.TryRemove(entry.Key, out _);
+            }
+            else
+            {
+                state.ReleaseIdleSpare(elapsed, BufferRetentionPeriod);
+            }
+        }
+    }
 
     /// <summary>
     /// Registers other formats with a collection, so that scrapes which keep negotiating
@@ -1340,29 +1394,38 @@ internal sealed class PrometheusCollectionManager
 
     internal sealed class ResponseWriter : IDisposable
     {
+        private static readonly TimeSpan ContendedWriteGracePeriod = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan ContendedWriteBudget = TimeSpan.FromSeconds(10);
+
         private readonly PrometheusCollectionManager manager;
         private readonly ResponseBuffer buffer;
+        private readonly int responseSize;
+        private readonly TimeSpan started;
         private readonly Lock gate = new();
         private readonly CancellationTokenSource cancellation = new();
         private TimeSpan lastProgress;
+        private int bytesWritten;
         private bool cancelling;
         private bool disposed;
 
-        public ResponseWriter(PrometheusCollectionManager manager, ResponseBuffer buffer)
+        public ResponseWriter(PrometheusCollectionManager manager, ResponseBuffer buffer, int responseSize)
         {
             this.manager = manager;
             this.buffer = buffer;
-            this.lastProgress = manager.GetElapsedTime();
+            this.responseSize = responseSize;
+            this.started = manager.GetElapsedTime();
+            this.lastProgress = this.started;
             this.CancellationToken = this.cancellation.Token;
             buffer.AddWriter(this);
         }
 
         public CancellationToken CancellationToken { get; }
 
-        public void RecordProgress()
+        public void RecordProgress(int count)
         {
             lock (this.gate)
             {
+                this.bytesWritten += count;
                 this.lastProgress = this.manager.GetElapsedTime();
             }
         }
@@ -1386,7 +1449,7 @@ internal sealed class PrometheusCollectionManager
             this.buffer.RemoveWriter(this);
         }
 
-        public TimeSpan CancelIfIdle(TimeSpan elapsed, TimeSpan idleTimeout)
+        public TimeSpan CheckForCancellation(TimeSpan elapsed, TimeSpan idleTimeout, bool checkWriteRate)
         {
             lock (this.gate)
             {
@@ -1396,6 +1459,22 @@ internal sealed class PrometheusCollectionManager
                 }
 
                 var remaining = idleTimeout - (elapsed - this.lastProgress);
+                if (checkWriteRate && this.responseSize > 0)
+                {
+                    // Progress is reported after each write completes. Give the next slice
+                    // time to finish, up to the server's total write budget.
+                    var bytesIncludingNextSlice = Math.Min(
+                        (long)this.bytesWritten + PrometheusExporter.MaximumResponseWriteSize,
+                        this.responseSize);
+                    var progressTicks = ContendedWriteBudget.Ticks * bytesIncludingNextSlice / this.responseSize;
+                    var allowedTime = TimeSpan.FromTicks(Math.Max(ContendedWriteGracePeriod.Ticks, progressTicks));
+                    var writeTimeRemaining = allowedTime - (elapsed - this.started);
+                    if (writeTimeRemaining < remaining)
+                    {
+                        remaining = writeTimeRemaining;
+                    }
+                }
+
                 if (remaining > TimeSpan.Zero)
                 {
                     return remaining < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : remaining;
@@ -1474,7 +1553,7 @@ internal sealed class PrometheusCollectionManager
             }
         }
 
-        public TimeSpan CancelIdleWriters(TimeSpan elapsed, TimeSpan idleTimeout)
+        public TimeSpan CheckWriters(TimeSpan elapsed, TimeSpan idleTimeout, bool checkWriteRate)
         {
             ResponseWriter[] activeWriters;
             lock (this.writersGate)
@@ -1485,7 +1564,7 @@ internal sealed class PrometheusCollectionManager
             var nextCheck = idleTimeout;
             foreach (var writer in activeWriters)
             {
-                var delay = writer.CancelIfIdle(elapsed, idleTimeout);
+                var delay = writer.CheckForCancellation(elapsed, idleTimeout, checkWriteRate);
                 if (delay < nextCheck)
                 {
                     nextCheck = delay;
@@ -1622,6 +1701,14 @@ internal sealed class PrometheusCollectionManager
         // Completed once a buffer is free again, for a scrape which has to wait for one.
         private TaskCompletionSource<bool>? bufferFreed;
 
+        // When this protocol was last requested by a scrape.
+        private TimeSpan lastRequestedElapsed;
+
+        // Whether the spare has been reserved for a collection since it was last checked
+        // for being needed, and when it was last found to be needed.
+        private bool spareReserved;
+        private TimeSpan spareLastNeededElapsed;
+
         public PrometheusProtocolState(int maxBufferSize)
         {
             this.maxBufferSize = Math.Max(maxBufferSize, InitialBufferSize);
@@ -1725,6 +1812,7 @@ internal sealed class PrometheusCollectionManager
             // Scrapes only start reading a buffer while it is published, so the readers of the
             // spare can only drain, and it becomes free again once they have all finished.
             this.spare ??= new ResponseBuffer(this.published.Buffer.Length, this.onReadersDrained);
+            this.spareReserved = true;
 
             if (this.spare.ReaderCount == 0)
             {
@@ -1760,20 +1848,87 @@ internal sealed class PrometheusCollectionManager
             }
         }
 
-        public TimeSpan CancelIdleWriters(TimeSpan elapsed, TimeSpan idleTimeout)
+        public TimeSpan CheckBlockingWriters(Task<bool> bufferFreed, TimeSpan elapsed, TimeSpan idleTimeout)
         {
             var published = this.published;
             var spare = this.spare;
-            var delay = published.CancelIdleWriters(elapsed, idleTimeout);
-            var spareDelay = spare?.CancelIdleWriters(elapsed, idleTimeout) ?? idleTimeout;
+
+            // The two references can temporarily match while a collection publishes its response.
+            if (bufferFreed.IsCompleted ||
+                spare is null ||
+                ReferenceEquals(published, spare) ||
+                published.ReaderCount == 0 ||
+                spare.ReaderCount == 0)
+            {
+                return idleTimeout;
+            }
+
+            var delay = published.CheckWriters(elapsed, idleTimeout, checkWriteRate: false);
+            if (bufferFreed.IsCompleted || published.ReaderCount == 0)
+            {
+                return delay;
+            }
+
+            // One buffer suffices. The spare has the older response, and no new reader
+            // can join it. Check the write rate only for its remaining readers.
+            var spareDelay = spare.CheckWriters(elapsed, idleTimeout, checkWriteRate: true);
             return delay < spareDelay ? delay : spareDelay;
         }
 
-        public void OnRequested(bool nearCollection)
+        public void OnRequested(bool nearCollection, TimeSpan elapsed)
         {
             this.LastRequestNearCollection = nearCollection;
             this.RequestedSinceWritten = true;
+            this.lastRequestedElapsed = elapsed;
         }
+
+        /// <summary>
+        /// Gets a value indicating whether no scrape has requested this protocol for
+        /// <paramref name="retention"/>, and none is reading or about to write its buffers.
+        /// </summary>
+        /// <param name="elapsed">The time elapsed since the manager was created.</param>
+        /// <param name="retention">How long the buffers of an unrequested protocol are kept.</param>
+        /// <returns>
+        /// <see langword="true"/> if the protocol, with its buffers, can be forgotten; otherwise <see langword="false"/>.
+        /// </returns>
+        public bool IsIdle(TimeSpan elapsed, TimeSpan retention)
+            => this.target is null &&
+               this.ReaderCount == 0 &&
+               elapsed - this.lastRequestedElapsed >= retention;
+
+        /// <summary>
+        /// Drops the spare buffer if no collection has needed it for <paramref name="retention"/>.
+        /// </summary>
+        /// <param name="elapsed">The time elapsed since the manager was created.</param>
+        /// <param name="retention">How long a spare buffer which is not needed is kept.</param>
+        public void ReleaseIdleSpare(TimeSpan elapsed, TimeSpan retention)
+        {
+            var spare = this.spare;
+
+            if (spare is null)
+            {
+                return;
+            }
+
+            if (this.spareReserved || spare.ReaderCount > 0)
+            {
+                this.spareReserved = false;
+                this.spareLastNeededElapsed = elapsed;
+            }
+            else if (this.target is null && elapsed - this.spareLastNeededElapsed >= retention)
+            {
+                // Scrapes only start reading the published buffer, so none can be reading the
+                // spare, and a scrape still holding the array it was written to keeps it alive.
+                this.spare = null;
+            }
+        }
+
+        /// <summary>
+        /// Gets the total size of the response buffers which this protocol has allocated.
+        /// </summary>
+        /// <returns>The total size of the buffers, in bytes.</returns>
+        public long GetAllocatedBufferSize()
+            => this.published.Buffer.Length + (this.spare?.Buffer.Length ?? 0);
 
         public void OnWritten(bool speculative)
         {

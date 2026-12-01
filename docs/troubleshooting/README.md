@@ -71,7 +71,7 @@ own. The directory is created if it does not exist. The process must have
 permission to create and write files there.
 
 On Linux and macOS the SDK creates the directory and the log files owner-only
-(`0700` and `0600`) on .NET 8+, because the preamble and the logged events can
+(`0700` and `0600`) on .NET 10+, because the preamble and the logged events can
 contain sensitive details. Another account that needs to read the files, such as
 a log shipper, must be granted access explicitly. Directories that already
 exist keep their permissions.
@@ -779,7 +779,9 @@ without a restart. Deleting it disables this source.
   `Information`, `Verbose` becomes `Debug`, and `LogAlways` becomes `Trace`.
 
 `LogDirectory`, `FileSize`, and `LogLevel` are required. Missing, unreadable, or
-invalid configuration disables this source.
+invalid configuration disables this source. A file that cannot be read right
+now because another process holds a lock on it does not: the configuration
+already applied is kept and the file is read again at the next poll.
 
 `FormatMessage` is now ignored; messages are always formatted. Output uses the
 standard [entry format](#log-entries), [preamble](#file-preamble), and
