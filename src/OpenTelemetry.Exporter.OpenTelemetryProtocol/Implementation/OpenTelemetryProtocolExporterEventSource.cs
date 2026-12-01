@@ -426,10 +426,24 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
 
     [Event(
         46,
+        Message = "A metric point of the metric '{0}' was dropped because its serialized size exceeds the maximum request size of {1} bytes.",
+        Level = EventLevel.Error)]
+    internal void MetricPointDroppedDueToSizeLimit(string metricName, int maxRequestSizeBytes)
+        => this.WriteEvent(46, metricName, maxRequestSizeBytes);
+
+    [Event(
+        47,
+        Message = "Metrics batch containing {0} item(s) exceeded the maximum request size of {1} bytes and was exported as {2} requests.",
+        Level = EventLevel.Warning)]
+    internal void BatchExportedAsMultipleRequests(long itemCount, long maxRequestSizeBytes, long requestCount)
+        => this.WriteEvent(47, itemCount, maxRequestSizeBytes, requestCount);
+
+    [Event(
+        48,
         Message = "Zstandard compression is not supported on this platform. GZip compression will be used instead.",
         Level = EventLevel.Warning)]
     internal void ZstdCompressionNotSupported()
-        => this.WriteEvent(46);
+        => this.WriteEvent(48);
 
     [NonEvent]
     internal void ZstdCompressionRejected(Uri endpoint)
@@ -441,11 +455,11 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
     }
 
     [Event(
-        47,
+        49,
         Message = "The request to endpoint '{0}' compressed with Zstandard was rejected. The request will be sent again compressed with GZip.",
         Level = EventLevel.Warning)]
     internal void ZstdCompressionRejected(string endpoint)
-        => this.WriteEvent(47, endpoint);
+        => this.WriteEvent(49, endpoint);
 
     private static string RedactEndpointUri(Uri endpoint)
     {
