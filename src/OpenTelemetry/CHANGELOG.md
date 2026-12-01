@@ -23,6 +23,13 @@ Notes](../../RELEASENOTES.md).
   another process is no longer treated as the file having been removed.
   ([#8158](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8158))
 
+* Added `Sdk.DefaultTextMapPropagator` to expose the SDK's default
+  `TextMapPropagator`.
+  ([#8129](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8129))
+
+* Improved metric recording resilience to hash collisions between tag values.
+  ([#8167](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8167))
+
 * Non-finite histogram measurements (`NaN`, `+Inf`, `-Inf`) are now dropped
   rather than recorded, so they can no longer permanently corrupt the sum,
   min, and max of a cumulative histogram stream. This aligns the explicit-bucket
