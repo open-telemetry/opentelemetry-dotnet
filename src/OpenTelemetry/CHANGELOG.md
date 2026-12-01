@@ -30,6 +30,17 @@ Notes](../../RELEASENOTES.md).
 * Improved metric recording resilience to hash collisions between tag values.
   ([#8167](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8167))
 
+* Fixed the self-diagnostics file sink dropping entries for 30 seconds when
+  the name of its next log file was already in use. It now opens a file with a
+  different name immediately.
+  ([#8159](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8159))
+
+* Fixed the self-diagnostics file sink counting files it did not create
+  towards `MaxRetainedFiles` when their names matched its log file names.
+  Log files written while `MaxRetainedFiles` was `0` (unlimited) are no longer
+  pruned if a positive limit is configured later.
+  ([#8159](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8159))
+
 ## 1.21.0
 
 Released 2026-Nov-11
