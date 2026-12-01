@@ -73,13 +73,13 @@ internal sealed class TemporaryDirectory : IDisposable
         // directory. Those that require a private directory fail with an error about the permissions of the directory.
         // The permissions of a directory are not the only thing that decides whether it can be used (it can be read-only,
         // or be owned by another user, for example), so a location that cannot be created in is skipped too.
-        var candidates = new (string? Parent, string? Subdirectory)[]
+        var candidates = new[]
         {
-            (Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR"), null),
-            (AppContext.BaseDirectory, "temp"),
+            Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR"),
+            AppContext.BaseDirectory,
         };
 
-        foreach (var (parent, subdirectory) in candidates)
+        foreach (var parent in candidates)
         {
             if (string.IsNullOrEmpty(parent)
                 || !System.IO.Path.IsPathRooted(parent)
@@ -90,15 +90,7 @@ internal sealed class TemporaryDirectory : IDisposable
 
             try
             {
-                var root = parent;
-
-                if (subdirectory is not null)
-                {
-                    root = System.IO.Path.Combine(parent, subdirectory);
-                    Directory.CreateDirectory(root, OwnerOnly);
-                }
-
-                return Directory.CreateDirectory(System.IO.Path.Combine(root, "otel-tests-" + Guid.NewGuid().ToString("N")), OwnerOnly);
+                return Directory.CreateDirectory(System.IO.Path.Combine(parent, "otel-tests-" + Guid.NewGuid().ToString("N")), OwnerOnly);
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
             {
