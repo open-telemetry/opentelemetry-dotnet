@@ -9,7 +9,7 @@ Notes](../../RELEASENOTES.md).
 * Fixed `BatchActivityExportProcessor` and `SimpleActivityExportProcessor`
   counting non-sampled (`RECORD_ONLY`) spans in the experimental
   `otel.sdk.processor.span.processed` metric.
-  ([#TODO](https://github.com/open-telemetry/opentelemetry-dotnet/pull/TODO))
+  ([#8206](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8206))
 
 ## 1.22.0-rc.1
 
