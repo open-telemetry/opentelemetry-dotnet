@@ -1,1 +1,2 @@
+static OpenTelemetry.Resources.ResourceBuilderExtensions.AddServiceCriticality(this OpenTelemetry.Resources.ResourceBuilder! resourceBuilder, string! serviceCriticality) -> OpenTelemetry.Resources.ResourceBuilder!
 static OpenTelemetry.Sdk.DefaultTextMapPropagator.get -> OpenTelemetry.Context.Propagation.TextMapPropagator!
