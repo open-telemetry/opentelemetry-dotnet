@@ -6,6 +6,10 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0-rc.1
+
+Released 2026-Dec-02
+
 * Self-diagnostics log entries now indent every line after the first and write
   control characters as `\uXXXX` escapes, so that text in a message can no
   longer start a line that reads as a separate entry.
