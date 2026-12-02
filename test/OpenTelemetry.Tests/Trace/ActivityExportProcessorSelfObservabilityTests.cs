@@ -326,10 +326,10 @@ public class ActivityExportProcessorSelfObservabilityTests
         Assert.DoesNotContain(exportedMetrics, m => m.Name == MetricName);
     }
 
-    // RECORD_ONLY spans are counted as successfully processed per the clarification
-    // proposed in https://github.com/open-telemetry/semantic-conventions/pull/3978.
+    // Non-sampled (RECORD_ONLY) spans MUST NOT be counted per
+    // https://github.com/open-telemetry/semantic-conventions/pull/4314.
     [Fact]
-    public void RecordOnlySpansAreCountedAsSuccess()
+    public void RecordOnlySpansAreNotCounted()
     {
         var exportedMetrics = new List<Metric>();
         using var meterProvider = CreateMeterProvider(exportedMetrics);
@@ -361,29 +361,25 @@ public class ActivityExportProcessorSelfObservabilityTests
         batch.ForceFlush();
         meterProvider.ForceFlush();
 
-        var points = GetMetricPoints(exportedMetrics);
+        Assert.DoesNotContain(exportedMetrics, m => m.Name == MetricName);
 
-        var batchPoint = points.Single(p => HasTagValue(p, "otel.component.type", "batching_span_processor"));
-        var simplePoint = points.Single(p => HasTagValue(p, "otel.component.type", "simple_span_processor"));
-
-        Assert.Equal(3, batchPoint.GetSumLong());
-        Assert.Equal(3, simplePoint.GetSumLong());
-        Assert.False(HasTag(batchPoint, "error.type"));
-        Assert.False(HasTag(simplePoint, "error.type"));
-
-        // RECORD_ONLY spans are counted as processed but must never reach an exporter.
+        // RECORD_ONLY spans must never reach an exporter.
         Assert.Empty(batchExported);
         Assert.Empty(simpleExported);
     }
 
-    [Fact]
-    public void RecordOnlySpansAreCountedAsSuccessAfterShutdown()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecordOnlySpansAreNotCountedAfterShutdown(bool batching)
     {
         var exportedMetrics = new List<Metric>();
         using var meterProvider = CreateMeterProvider(exportedMetrics);
 
         using var exporter = new InMemoryExporter<Activity>(new List<Activity>());
-        var processor = new BatchActivityExportProcessor(exporter);
+        BaseProcessor<Activity> processor = batching
+            ? new BatchActivityExportProcessor(exporter)
+            : new SimpleActivityExportProcessor(exporter);
 
         var sourceName = Utils.GetCurrentMethodName();
         using var source = new ActivitySource(sourceName);
@@ -400,12 +396,8 @@ public class ActivityExportProcessorSelfObservabilityTests
         meterProvider.ForceFlush();
 
         // Shutdown does not change the outcome for a RECORD_ONLY span: it was never
-        // going to be exported, so nothing is lost and it is not "already_shutdown".
-        var points = GetMetricPoints(exportedMetrics);
-        var point = points.Single();
-
-        Assert.Equal(2, point.GetSumLong());
-        Assert.False(HasTag(point, "error.type"));
+        // going to be exported, so it is neither counted as processed nor "already_shutdown".
+        Assert.DoesNotContain(exportedMetrics, m => m.Name == MetricName);
     }
 
     [Fact]
