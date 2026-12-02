@@ -7,6 +7,10 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0-rc.1
+
+Released 2026-Dec-02
+
 * **Breaking:** `HttpClient` instances created by the exporter directly no
   longer automatically store cookies set by responses from the endpoint or
   send them with later export requests, except in browser environments where
