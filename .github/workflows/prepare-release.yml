@@ -20,7 +20,7 @@ on:
     types:
     - closed
 
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers] Permissions are checked
     types:
     - created
 
