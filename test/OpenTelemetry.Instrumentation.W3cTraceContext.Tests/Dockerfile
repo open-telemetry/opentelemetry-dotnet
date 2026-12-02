@@ -5,7 +5,7 @@
 ARG BUILD_SDK_VERSION=11.0
 ARG TEST_SDK_VERSION=11.0
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.404-azurelinux3.0@sha256:cb33856da04320a799e89723630f368f62e9a5965d2b10d79c0b2bd5a3b95eca AS dotnet-sdk-10.0
+FROM mcr.microsoft.com/dotnet/sdk:10.0.404-azurelinux3.0@sha256:577d01f70234ffe041751559dde3fdaffb5b8859d70d97a3d7863f77875f4c13 AS dotnet-sdk-10.0
 FROM mcr.microsoft.com/dotnet/sdk:11.0.100-azurelinux4.0@sha256:582366889908e2ba9c3276cc4afd7733a8ddd89c9f3267eeae80dd5271c90171 AS dotnet-sdk-11.0
 
 FROM dotnet-sdk-${BUILD_SDK_VERSION} AS build
