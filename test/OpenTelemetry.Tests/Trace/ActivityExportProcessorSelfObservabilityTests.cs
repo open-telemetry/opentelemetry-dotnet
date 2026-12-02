@@ -368,14 +368,18 @@ public class ActivityExportProcessorSelfObservabilityTests
         Assert.Empty(simpleExported);
     }
 
-    [Fact]
-    public void RecordOnlySpansAreNotCountedAfterShutdown()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecordOnlySpansAreNotCountedAfterShutdown(bool batching)
     {
         var exportedMetrics = new List<Metric>();
         using var meterProvider = CreateMeterProvider(exportedMetrics);
 
         using var exporter = new InMemoryExporter<Activity>(new List<Activity>());
-        var processor = new BatchActivityExportProcessor(exporter);
+        BaseProcessor<Activity> processor = batching
+            ? new BatchActivityExportProcessor(exporter)
+            : new SimpleActivityExportProcessor(exporter);
 
         var sourceName = Utils.GetCurrentMethodName();
         using var source = new ActivitySource(sourceName);
