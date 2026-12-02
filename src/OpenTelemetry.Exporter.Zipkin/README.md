@@ -7,7 +7,7 @@
 
 > [!IMPORTANT]
 > This package is [Deprecated](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/versioning-and-stability.md)
-> and it is not receiving any updates since December 2026.
+> and has not received any updates since December 2026.
 > Zipkin already supports OTLP ingestion. Change your exporter to
 > `OpenTelemetry.Exporter.OpenTelemetryProtocol` as stated in the
 > [Deprecating Zipkin Exporter blog post](https://opentelemetry.io/blog/2025/deprecating-zipkin-exporters/).
