@@ -139,7 +139,8 @@ Write down the answer to each one, with evidence:
    (see [Reproducing](#reproducing)).
 6. **Severity.** Propose a CVSS v4.0 vector with a rationale per Base metric,
    and say how confident you are. The scanner's own severity is an input, not a
-   conclusion.
+   conclusion. **Always** compute the CVSS v4.0 vector's score and use to inform
+   triage of any reported findings.
 
 ### Reproducing
 
