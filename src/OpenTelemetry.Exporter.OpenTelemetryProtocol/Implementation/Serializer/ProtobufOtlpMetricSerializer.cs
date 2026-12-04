@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using OpenTelemetry.Metrics;
 
@@ -24,7 +25,7 @@ internal static class ProtobufOtlpMetricSerializer
     [ThreadStatic]
     private static Stack<List<Metric>>? metricListPool;
     [ThreadStatic]
-    private static Dictionary<string, List<Metric>>? scopeMetricsList;
+    private static Dictionary<MeterInstrumentationScope, List<Metric>>? scopeMetricsList;
 
     // The scopes in the order they are serialized in, which is the order of their
     // first metric in the batch. A batch written as several requests is grouped
@@ -33,6 +34,11 @@ internal static class ProtobufOtlpMetricSerializer
     // enumerated.
     [ThreadStatic]
     private static List<List<Metric>>? scopeMetricsOrder;
+
+    // The meters of the batch whose scope could not be compared with another
+    // scope, which are grouped on their own. Only created once that happens.
+    [ThreadStatic]
+    private static HashSet<Meter>? metersGroupedOnTheirOwn;
 
     private delegate int WriteExemplarFunc(byte[] buffer, int writePosition, in Exemplar exemplar);
 
@@ -128,14 +134,18 @@ internal static class ProtobufOtlpMetricSerializer
         // would merge it into the next export on this thread.
         try
         {
+            // Note: Consecutive metrics very often come from the same meter, so
+            // the previous lookup is reused while the meter stays the same.
+            MeterInstrumentationScope lastScope = default;
+            List<Metric>? metrics = null;
+
             foreach (var metric in batch)
             {
-                var metricName = metric.MeterName;
-                if (!scopeMetricsList.TryGetValue(metricName, out var metrics))
+                var scope = new MeterInstrumentationScope(metric);
+                if (metrics == null || !scope.IsSameMeterAs(in lastScope))
                 {
-                    metrics = metricListPool.Count > 0 ? metricListPool.Pop() : [];
-                    scopeMetricsList[metricName] = metrics;
-                    scopeMetricsOrder.Add(metrics);
+                    metrics = GetOrAddScopeMetrics(scopeMetricsList, scopeMetricsOrder, metricListPool, in scope);
+                    lastScope = scope;
                 }
 
                 metrics.Add(metric);
@@ -149,6 +159,57 @@ internal static class ProtobufOtlpMetricSerializer
         }
 
         return writePosition;
+    }
+
+    /// <summary>
+    /// Finds the metrics of a scope, or adds the scope.
+    /// </summary>
+    /// <remarks>
+    /// The meter tags are user values whose <see cref="object.Equals(object?)"/>
+    /// may throw when the scopes of different meters are compared. If it does,
+    /// the meter is grouped on its own, by reference, for the rest of the batch,
+    /// so the failure only affects how its metrics are grouped and not whether
+    /// the batch is exported. (Their hash codes were computed by the SDK when the
+    /// metric streams were created.)
+    /// </remarks>
+    private static List<Metric> GetOrAddScopeMetrics(
+        Dictionary<MeterInstrumentationScope, List<Metric>> scopeMetricsList,
+        List<List<Metric>> scopeMetricsOrder,
+        Stack<List<Metric>> metricListPool,
+        in MeterInstrumentationScope scope)
+    {
+        List<Metric>? metrics;
+
+        if (metersGroupedOnTheirOwn == null || !metersGroupedOnTheirOwn.Contains(scope.Meter))
+        {
+            try
+            {
+                if (!scopeMetricsList.TryGetValue(scope, out metrics))
+                {
+                    metrics = metricListPool.Count > 0 ? metricListPool.Pop() : [];
+                    scopeMetricsList.Add(scope, metrics);
+                    scopeMetricsOrder.Add(metrics);
+                }
+
+                return metrics;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                OpenTelemetryProtocolExporterEventSource.Log.InstrumentationScopeGroupingFailed(scope.Name, ex);
+                (metersGroupedOnTheirOwn ??= []).Add(scope.Meter);
+            }
+        }
+
+        // Note: Comparing scopes keyed by meter reference runs no user code.
+        var meterOnlyScope = MeterInstrumentationScope.ForMeterOnly(in scope);
+        if (!scopeMetricsList.TryGetValue(meterOnlyScope, out metrics))
+        {
+            metrics = metricListPool.Count > 0 ? metricListPool.Pop() : [];
+            scopeMetricsList.Add(meterOnlyScope, metrics);
+            scopeMetricsOrder.Add(metrics);
+        }
+
+        return metrics;
     }
 
     private static int TryWriteResourceMetrics(
@@ -330,6 +391,8 @@ internal static class ProtobufOtlpMetricSerializer
             scopeMetricsOrder.Clear();
             scopeMetricsList?.Clear();
         }
+
+        metersGroupedOnTheirOwn?.Clear();
     }
 
     private static int WriteResourceMetrics(
