@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using OpenTelemetry.Trace;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Serializer;
@@ -65,12 +66,7 @@ internal static class ProtobufOtlpTraceSerializer
 
                     if (!sourceTracesList.TryGetValue(source, out activities))
                     {
-                        var scope = new InstrumentationScope(source);
-                        if (!scopeTracesList.TryGetValue(scope, out activities))
-                        {
-                            activities = activityListPool.Count > 0 ? activityListPool.Pop() : [];
-                            scopeTracesList[scope] = activities;
-                        }
+                        activities = GetOrAddScopeActivities(scopeTracesList, activityListPool, source);
                     }
 
                     lastSource = source;
@@ -661,6 +657,53 @@ internal static class ProtobufOtlpTraceSerializer
 #endif
 
     /// <summary>
+    /// Finds the activities of the scope of a source the batch has not seen yet,
+    /// or adds the scope.
+    /// </summary>
+    /// <remarks>
+    /// The scope tags are user values whose <see cref="object.GetHashCode"/> or
+    /// <see cref="object.Equals(object?)"/> may throw. If they do, the source is
+    /// grouped on its own, by reference, so the failure only affects how its
+    /// spans are grouped and not whether the batch is exported. The caller caches
+    /// each source by reference, so this runs once per source and batch.
+    /// </remarks>
+    private static List<Activity> GetOrAddScopeActivities(
+        Dictionary<InstrumentationScope, List<Activity>> scopeTracesList,
+        Stack<List<Activity>> activityListPool,
+        ActivitySource source)
+    {
+        InstrumentationScope scope;
+        List<Activity>? activities;
+
+        try
+        {
+            scope = new InstrumentationScope(source);
+            if (scopeTracesList.TryGetValue(scope, out activities))
+            {
+                return activities;
+            }
+
+            activities = activityListPool.Count > 0 ? activityListPool.Pop() : [];
+            scopeTracesList.Add(scope, activities);
+            return activities;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            OpenTelemetryProtocolExporterEventSource.Log.InstrumentationScopeGroupingFailed(source.Name, ex);
+        }
+
+        // Note: Comparing scopes keyed by source reference runs no user code.
+        scope = InstrumentationScope.ForSourceOnly(source);
+        if (!scopeTracesList.TryGetValue(scope, out activities))
+        {
+            activities = activityListPool.Count > 0 ? activityListPool.Pop() : [];
+            scopeTracesList.Add(scope, activities);
+        }
+
+        return activities;
+    }
+
+    /// <summary>
     /// Identifies the instrumentation scope spans are grouped by. Activity
     /// sources sharing a name but reporting different versions, schema URLs or
     /// tags are distinct scopes and must be emitted as separate ScopeSpans
@@ -670,6 +713,7 @@ internal static class ProtobufOtlpTraceSerializer
     {
         private readonly ActivitySource source;
         private readonly int hashCode;
+        private readonly bool sourceOnly;
 
         public InstrumentationScope(ActivitySource source)
         {
@@ -677,17 +721,40 @@ internal static class ProtobufOtlpTraceSerializer
             this.hashCode = ComputeHashCode(source);
         }
 
+        private InstrumentationScope(ActivitySource source, bool sourceOnly)
+        {
+            this.source = source;
+            this.hashCode = RuntimeHelpers.GetHashCode(source);
+            this.sourceOnly = sourceOnly;
+        }
+
+        /// <summary>
+        /// Creates a scope which is only equal to the scopes of the same source,
+        /// for a source whose scope could not be hashed or compared. Neither
+        /// hashing nor comparing it runs user code.
+        /// </summary>
+        /// <param name="source">The activity source.</param>
+        /// <returns>The scope.</returns>
+        public static InstrumentationScope ForSourceOnly(ActivitySource source)
+            => new(source, sourceOnly: true);
+
         public bool Equals(InstrumentationScope other)
         {
             var source = this.source;
             var otherSource = other.source;
 
-            return ReferenceEquals(source, otherSource)
-                || (this.hashCode == other.hashCode
-                    && string.Equals(source.Name, otherSource.Name, StringComparison.Ordinal)
-                    && string.Equals(source.Version, otherSource.Version, StringComparison.Ordinal)
-                    && string.Equals(NormalizeSchemaUrl(source.TelemetrySchemaUrl), NormalizeSchemaUrl(otherSource.TelemetrySchemaUrl), StringComparison.Ordinal)
-                    && TagsEqual(source.Tags, otherSource.Tags));
+            if (ReferenceEquals(source, otherSource))
+            {
+                return true;
+            }
+
+            return !this.sourceOnly
+                && !other.sourceOnly
+                && this.hashCode == other.hashCode
+                && string.Equals(source.Name, otherSource.Name, StringComparison.Ordinal)
+                && string.Equals(source.Version, otherSource.Version, StringComparison.Ordinal)
+                && string.Equals(NormalizeSchemaUrl(source.TelemetrySchemaUrl), NormalizeSchemaUrl(otherSource.TelemetrySchemaUrl), StringComparison.Ordinal)
+                && TagsEqual(source.Tags, otherSource.Tags);
         }
 
         public override bool Equals(object? obj)

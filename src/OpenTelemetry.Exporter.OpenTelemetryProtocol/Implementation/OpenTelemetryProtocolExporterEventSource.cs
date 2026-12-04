@@ -438,6 +438,35 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
     internal void BatchExportedAsMultipleRequests(long itemCount, long maxRequestSizeBytes, long requestCount)
         => this.WriteEvent(47, itemCount, maxRequestSizeBytes, requestCount);
 
+    [NonEvent]
+    internal void InstrumentationScopeGroupingFailed(string scopeName, Exception ex)
+    {
+        if (Log.IsEnabled(EventLevel.Warning, EventKeywords.All))
+        {
+            string exception;
+            try
+            {
+                exception = ex.ToInvariantString();
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // The exception was thrown by a scope tag value, so it may not be
+                // possible to convert it to a string either. Reporting the failure
+                // must not fail the serialization of the batch.
+                exception = ex.GetType().ToString();
+            }
+
+            this.InstrumentationScopeGroupingFailed(scopeName, exception);
+        }
+    }
+
+    [Event(
+        48,
+        Message = "Failed to hash or compare the tags of the instrumentation scope '{0}'. Its telemetry will be exported under a scope of its own. Exception: {1}",
+        Level = EventLevel.Warning)]
+    internal void InstrumentationScopeGroupingFailed(string scopeName, string exception)
+        => this.WriteEvent(48, scopeName, exception);
+
     private static string RedactEndpointUri(Uri endpoint)
     {
         var authority = endpoint.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);

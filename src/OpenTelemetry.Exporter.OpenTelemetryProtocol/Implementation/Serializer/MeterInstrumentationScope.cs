@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics.Metrics;
+using System.Runtime.CompilerServices;
 using OpenTelemetry.Metrics;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Serializer;
@@ -31,6 +32,7 @@ internal readonly struct MeterInstrumentationScope : IEquatable<MeterInstrumenta
     public readonly string SchemaUrl;
     public readonly Tags? Tags;
     private readonly int hashCode;
+    private readonly bool meterOnly;
 
     public MeterInstrumentationScope(Metric metric)
     {
@@ -47,6 +49,23 @@ internal readonly struct MeterInstrumentationScope : IEquatable<MeterInstrumenta
         this.hashCode = identity.MeterScopeHashCode;
     }
 
+    private MeterInstrumentationScope(in MeterInstrumentationScope scope, bool meterOnly)
+    {
+        this = scope;
+        this.hashCode = RuntimeHelpers.GetHashCode(scope.Meter);
+        this.meterOnly = meterOnly;
+    }
+
+    /// <summary>
+    /// Creates a scope which is only equal to the scopes of the same meter, for
+    /// a meter whose scope could not be compared. Neither hashing nor comparing
+    /// it runs user code.
+    /// </summary>
+    /// <param name="scope">The scope of the meter.</param>
+    /// <returns>The scope.</returns>
+    public static MeterInstrumentationScope ForMeterOnly(in MeterInstrumentationScope scope)
+        => new(in scope, meterOnly: true);
+
     /// <summary>
     /// Constant-time check for two scopes taken from metrics of the same meter.
     /// A <see langword="false"/> result does not mean the scopes differ, as
@@ -60,7 +79,9 @@ internal readonly struct MeterInstrumentationScope : IEquatable<MeterInstrumenta
 
     public bool Equals(MeterInstrumentationScope other)
         => ReferenceEquals(this.Meter, other.Meter)
-        || (this.hashCode == other.hashCode
+        || (!this.meterOnly
+            && !other.meterOnly
+            && this.hashCode == other.hashCode
             && string.Equals(this.Name, other.Name, StringComparison.Ordinal)
             && string.Equals(this.Version, other.Version, StringComparison.Ordinal)
             && string.Equals(this.SchemaUrl, other.SchemaUrl, StringComparison.Ordinal)

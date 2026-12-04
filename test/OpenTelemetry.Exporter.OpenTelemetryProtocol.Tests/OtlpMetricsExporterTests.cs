@@ -311,6 +311,36 @@ public sealed class OtlpMetricsExporterTests : IDisposable
         Assert.Equal(["counter-1", "counter-3"], Assert.Single(resourceMetrics.ScopeMetrics, s => s.Scope.Version == "2.0").Metrics.Select(m => m.Name));
     }
 
+    [Fact]
+    public void MetricsFromMetersWithScopeTagsWhoseEqualsThrowsAreExportedWithTheRestOfTheBatch()
+    {
+        var name = nameof(this.MetricsFromMetersWithScopeTagsWhoseEqualsThrowsAreExportedWithTheRestOfTheBatch);
+
+        // Note: The two meters hash the same, so they have to be compared with
+        // Equals, which throws. Each is then grouped on its own.
+        using var faultyMeter1 = new Meter(new MeterOptions(name)
+        {
+            Tags = [new("key", new ThrowingEqualityTagValue(throwOnGetHashCode: false, throwOnEquals: true))],
+        });
+        using var faultyMeter2 = new Meter(new MeterOptions(name)
+        {
+            Tags = [new("key", new ThrowingEqualityTagValue(throwOnGetHashCode: false, throwOnEquals: true))],
+        });
+        using var otherMeter = new Meter(name + ".Other");
+
+        var resourceMetrics = ExportOneCounterPerMeter(faultyMeter1, faultyMeter2, otherMeter, faultyMeter1, faultyMeter2, otherMeter);
+
+        Assert.Equal(3, resourceMetrics.ScopeMetrics.Count);
+
+        var faultyScopeMetrics = resourceMetrics.ScopeMetrics.Where(s => s.Scope.Name == name).ToList();
+        Assert.Equal(2, faultyScopeMetrics.Count);
+        Assert.Contains(faultyScopeMetrics, s => s.Metrics.Select(m => m.Name).SequenceEqual(["counter-0", "counter-3"]));
+        Assert.Contains(faultyScopeMetrics, s => s.Metrics.Select(m => m.Name).SequenceEqual(["counter-1", "counter-4"]));
+        Assert.All(faultyScopeMetrics, s => Assert.Equal(ThrowingEqualityTagValue.Value, Assert.Single(s.Scope.Attributes).Value.StringValue));
+
+        Assert.Equal(["counter-2", "counter-5"], Assert.Single(resourceMetrics.ScopeMetrics, s => s.Scope.Name == otherMeter.Name).Metrics.Select(m => m.Name));
+    }
+
     [Theory]
     [InlineData("test_gauge", null, null, 123L, null)]
     [InlineData("test_gauge", null, null, null, 123.45)]
@@ -1931,7 +1961,7 @@ public sealed class OtlpMetricsExporterTests : IDisposable
         var exportedItems = new List<Metric>();
 
         using var meterProvider = Sdk.CreateMeterProviderBuilder()
-            .AddMeter(meters[0].Name)
+            .AddMeter([.. meters.Select(m => m.Name).Distinct()])
             .AddInMemoryExporter(exportedItems)
             .Build();
 

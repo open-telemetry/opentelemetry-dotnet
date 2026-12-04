@@ -471,6 +471,76 @@ public sealed class OtlpTraceExporterTests : IDisposable
         Assert.Equal(["span-1", "span-3"], Assert.Single(resourceSpans.ScopeSpans, s => s.Scope.Version == "2.0").Spans.Select(s => s.Name));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    public void SpansFromActivitySourceWithScopeTagWhoseHashCodeThrowsAreExportedWithTheRestOfTheBatch(int? attributeCountLimit)
+    {
+        var name = nameof(this.SpansFromActivitySourceWithScopeTagWhoseHashCodeThrowsAreExportedWithTheRestOfTheBatch);
+
+        using var faultySource = new ActivitySource(new ActivitySourceOptions(name + ".Faulty")
+        {
+            Tags = [new("key", new ThrowingEqualityTagValue(throwOnGetHashCode: true, throwOnEquals: false))],
+        });
+        using var otherSource = new ActivitySource(new ActivitySourceOptions(name + ".Other"));
+
+        var sdkLimitOptions = new SdkLimitOptions { AttributeCountLimit = attributeCountLimit };
+        var resourceSpans = ExportOneSpanPerActivitySource(sdkLimitOptions, faultySource, otherSource, faultySource, otherSource);
+
+        Assert.Equal(2, resourceSpans.ScopeSpans.Count);
+
+        var faultyScopeSpans = Assert.Single(resourceSpans.ScopeSpans, s => s.Scope.Name == faultySource.Name);
+        Assert.Equal(["span-0", "span-2"], faultyScopeSpans.Spans.Select(s => s.Name));
+
+        if (attributeCountLimit == 0)
+        {
+            Assert.Empty(faultyScopeSpans.Scope.Attributes);
+        }
+        else
+        {
+            Assert.Equal(ThrowingEqualityTagValue.Value, Assert.Single(faultyScopeSpans.Scope.Attributes).Value.StringValue);
+        }
+
+        Assert.Equal(["span-1", "span-3"], Assert.Single(resourceSpans.ScopeSpans, s => s.Scope.Name == otherSource.Name).Spans.Select(s => s.Name));
+    }
+
+    [Fact]
+    public void SpansFromActivitySourcesWithScopeTagsWhoseEqualsThrowsAreExportedWithTheRestOfTheBatch()
+    {
+        var name = nameof(this.SpansFromActivitySourcesWithScopeTagsWhoseEqualsThrowsAreExportedWithTheRestOfTheBatch);
+
+        // Note: The two sources hash the same, so they have to be compared with
+        // Equals, which throws. Each is then grouped on its own.
+        using var faultySource1 = new ActivitySource(new ActivitySourceOptions(name)
+        {
+            Tags = [new("key", new ThrowingEqualityTagValue(throwOnGetHashCode: false, throwOnEquals: true))],
+        });
+        using var faultySource2 = new ActivitySource(new ActivitySourceOptions(name)
+        {
+            Tags = [new("key", new ThrowingEqualityTagValue(throwOnGetHashCode: false, throwOnEquals: true))],
+        });
+        using var otherSource = new ActivitySource(new ActivitySourceOptions(name + ".Other"));
+
+        var resourceSpans = ExportOneSpanPerActivitySource(
+            DefaultSdkLimitOptions,
+            faultySource1,
+            faultySource2,
+            otherSource,
+            faultySource1,
+            faultySource2,
+            otherSource);
+
+        Assert.Equal(3, resourceSpans.ScopeSpans.Count);
+
+        var faultyScopeSpans = resourceSpans.ScopeSpans.Where(s => s.Scope.Name == name).ToList();
+        Assert.Equal(2, faultyScopeSpans.Count);
+        Assert.Contains(faultyScopeSpans, s => s.Spans.Select(span => span.Name).SequenceEqual(["span-0", "span-3"]));
+        Assert.Contains(faultyScopeSpans, s => s.Spans.Select(span => span.Name).SequenceEqual(["span-1", "span-4"]));
+        Assert.All(faultyScopeSpans, s => Assert.Equal(ThrowingEqualityTagValue.Value, Assert.Single(s.Scope.Attributes).Value.StringValue));
+
+        Assert.Equal(["span-2", "span-5"], Assert.Single(resourceSpans.ScopeSpans, s => s.Scope.Name == otherSource.Name).Spans.Select(s => s.Name));
+    }
+
     [Fact]
     public void ScopeAttributesLimitsTest()
     {
@@ -1782,11 +1852,14 @@ public sealed class OtlpTraceExporterTests : IDisposable
     }
 
     private static OtlpTrace.ResourceSpans ExportOneSpanPerActivitySource(params ActivitySource[] sources)
+        => ExportOneSpanPerActivitySource(DefaultSdkLimitOptions, sources);
+
+    private static OtlpTrace.ResourceSpans ExportOneSpanPerActivitySource(SdkLimitOptions sdkLimitOptions, params ActivitySource[] sources)
     {
         var exportedItems = new List<Activity>();
 
         using (var tracerProvider = Sdk.CreateTracerProviderBuilder()
-            .AddSource(sources[0].Name)
+            .AddSource([.. sources.Select(s => s.Name).Distinct()])
             .AddInMemoryExporter(exportedItems)
             .Build())
         {
@@ -1799,7 +1872,7 @@ public sealed class OtlpTraceExporterTests : IDisposable
         Assert.Equal(sources.Length, exportedItems.Count);
 
         var batch = new Batch<Activity>([.. exportedItems], exportedItems.Count);
-        var request = CreateTraceExportRequest(DefaultSdkLimitOptions, batch, ResourceBuilder.CreateEmpty().Build());
+        var request = CreateTraceExportRequest(sdkLimitOptions, batch, ResourceBuilder.CreateEmpty().Build());
 
         return Assert.Single(request.ResourceSpans);
     }
