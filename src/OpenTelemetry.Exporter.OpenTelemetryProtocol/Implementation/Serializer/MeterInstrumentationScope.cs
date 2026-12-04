@@ -1,6 +1,7 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Diagnostics.Metrics;
 using OpenTelemetry.Metrics;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Serializer;
@@ -12,22 +13,30 @@ namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Serializer
 /// </summary>
 /// <remarks>
 /// The fields come from <see cref="MetricStreamIdentity"/>, which already
-/// normalizes a missing version or schema URL to an empty string and holds the
-/// meter tags as <see cref="Metrics.Tags"/>. Its hash code is computed once
-/// when the metric stream is created, and its equality is the one the SDK uses
-/// to tell metric streams apart.
+/// normalizes a missing version or schema URL to an empty string, holds the
+/// meter tags as <see cref="Metrics.Tags"/> (compared with the equality the SDK
+/// uses to tell metric streams apart), and computes the hash code of the scope
+/// once when the metric stream is created.
+/// <para/>
+/// Each metric stream holds its own copy of the meter tags, so the scopes of two
+/// metrics of the same meter would be compared tag by tag. The meter they were
+/// created by is compared by reference first instead, which is enough to tell
+/// that they are the same scope, since a meter cannot change its scope.
 /// </remarks>
 internal readonly struct MeterInstrumentationScope : IEquatable<MeterInstrumentationScope>
 {
+    public readonly Meter Meter;
     public readonly string Name;
     public readonly string Version;
     public readonly string SchemaUrl;
     public readonly Tags? Tags;
+    private readonly int hashCode;
 
     public MeterInstrumentationScope(Metric metric)
     {
         var identity = metric.InstrumentIdentity;
 
+        this.Meter = identity.Meter;
         this.Name = identity.MeterName;
         this.Version = identity.MeterVersion;
         this.SchemaUrl = identity.MeterSchemaUrl;
@@ -35,52 +44,33 @@ internal readonly struct MeterInstrumentationScope : IEquatable<MeterInstrumenta
         // Note: A meter without tags and a meter with an empty set of tags are
         // both exported without scope attributes.
         this.Tags = identity.MeterTags is { KeyValuePairs.Length: > 0 } tags ? tags : null;
+        this.hashCode = identity.MeterScopeHashCode;
     }
 
     /// <summary>
-    /// Cheap check for two scopes taken from metrics of the same meter, which
-    /// share its string instances. A <see langword="false"/> result does not
-    /// mean the scopes differ; use <see cref="Equals(MeterInstrumentationScope)"/> for that.
+    /// Constant-time check for two scopes taken from metrics of the same meter.
+    /// A <see langword="false"/> result does not mean the scopes differ, as
+    /// different meters can share a scope; use
+    /// <see cref="Equals(MeterInstrumentationScope)"/> for that.
     /// </summary>
     /// <param name="other">The scope to compare with.</param>
     /// <returns><see langword="true"/> if the scopes are known to be equal.</returns>
     public bool IsSameMeterAs(in MeterInstrumentationScope other)
-        => ReferenceEquals(this.Name, other.Name)
-        && ReferenceEquals(this.Version, other.Version)
-        && ReferenceEquals(this.SchemaUrl, other.SchemaUrl)
-        && this.TagsEqual(in other);
+        => ReferenceEquals(this.Meter, other.Meter);
 
     public bool Equals(MeterInstrumentationScope other)
-        => string.Equals(this.Name, other.Name, StringComparison.Ordinal)
-        && string.Equals(this.Version, other.Version, StringComparison.Ordinal)
-        && string.Equals(this.SchemaUrl, other.SchemaUrl, StringComparison.Ordinal)
-        && this.TagsEqual(in other);
+        => ReferenceEquals(this.Meter, other.Meter)
+        || (this.hashCode == other.hashCode
+            && string.Equals(this.Name, other.Name, StringComparison.Ordinal)
+            && string.Equals(this.Version, other.Version, StringComparison.Ordinal)
+            && string.Equals(this.SchemaUrl, other.SchemaUrl, StringComparison.Ordinal)
+            && this.TagsEqual(in other));
 
     public override bool Equals(object? obj)
         => obj is MeterInstrumentationScope other && this.Equals(other);
 
     public override int GetHashCode()
-    {
-        var tagsHashCode = this.Tags.HasValue ? this.Tags.GetValueOrDefault().GetHashCode() : 0;
-
-#if NET || NETSTANDARD2_1_OR_GREATER
-        return HashCode.Combine(
-            StringComparer.Ordinal.GetHashCode(this.Name),
-            StringComparer.Ordinal.GetHashCode(this.Version),
-            StringComparer.Ordinal.GetHashCode(this.SchemaUrl),
-            tagsHashCode);
-#else
-        unchecked
-        {
-            var hash = 17;
-            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(this.Name);
-            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(this.Version);
-            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(this.SchemaUrl);
-            hash = (hash * 31) + tagsHashCode;
-            return hash;
-        }
-#endif
-    }
+        => this.hashCode;
 
     private bool TagsEqual(in MeterInstrumentationScope other)
         => this.Tags.HasValue == other.Tags.HasValue
