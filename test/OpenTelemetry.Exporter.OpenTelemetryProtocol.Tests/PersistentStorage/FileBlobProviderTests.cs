@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 #if NET
 using System.Formats.Tar;
+using System.Globalization;
 using System.Runtime.Versioning;
 #endif
 using OpenTelemetry.PersistentStorage.FileSystem;
@@ -1209,6 +1210,70 @@ public class FileBlobProviderTests
     }
 
     [Fact]
+    public void TryGetBlob_AmbiguousStorageOwnerFailsVerification_RejectsDirectory()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Assert.Skip("Linux UID maps are required.");
+            return;
+        }
+
+        using var root = new TemporaryDirectory();
+        var canChangeTimestamps = true;
+        var storageName = Path.GetFileName(root.Path);
+        var ownershipChecks = CreateOwnershipChecks(root.Path, path =>
+            !string.Equals(Path.GetFileName(path), storageName, StringComparison.Ordinal) || canChangeTimestamps);
+
+        using var provider = CreateProvider(root.Path, ownershipChecks);
+        Assert.True(provider.TryCreateBlob([1, 2, 3], out _));
+        Assert.True(provider.TryGetBlob(out _));
+
+        canChangeTimestamps = false;
+
+        Assert.False(provider.TryGetBlob(out _));
+        Assert.False(provider.TryCreateBlob([4, 5, 6], out _));
+        Assert.Single(Directory.EnumerateFiles(root.Path));
+        Assert.Throws<UnauthorizedAccessException>(() =>
+        {
+            using var rejected = CreateProvider(root.Path, ownershipChecks);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Constructor_AmbiguousAncestorFailsVerification_DoesNotCreateChild(bool verifyImmediateParent)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Assert.Skip("Linux UID maps are required.");
+            return;
+        }
+
+        using var root = new TemporaryDirectory();
+        var parent = Path.Combine(root.Path, "parent-" + Guid.NewGuid().ToString("N"));
+        CreateDirectory(parent, OwnerOnly);
+
+        var child = Path.Combine(parent, "storage");
+        var ancestorName = Path.GetFileName(verifyImmediateParent ? parent : root.Path);
+        var canChangeTimestamps = false;
+        var ownershipChecks = CreateOwnershipChecks(root.Path, path =>
+            !string.Equals(Path.GetFileName(path), ancestorName, StringComparison.Ordinal) || canChangeTimestamps);
+
+        Assert.Throws<UnauthorizedAccessException>(() =>
+        {
+            using var rejected = CreateProvider(child, ownershipChecks);
+        });
+        Assert.False(Directory.Exists(child));
+
+        canChangeTimestamps = true;
+
+        using var provider = CreateProvider(child, ownershipChecks);
+        Assert.True(Directory.Exists(child));
+        Assert.True(provider.TryCreateBlob([1, 2, 3], out _));
+    }
+
+    [Fact]
     public void Constructor_ExistingDirectoryOwnedByAnotherUser_Throws()
     {
         if (OperatingSystem.IsWindows())
@@ -1424,6 +1489,40 @@ public class FileBlobProviderTests
 #endif
 
 #if NET
+    private static FileBlobProvider CreateProvider(string path, PersistentStorageHelper.DirectoryOwnershipChecks ownershipChecks)
+        => new(
+            path,
+            checkPermissions: true,
+            maxSizeInBytes: 1024,
+            maintenancePeriodInMilliseconds: int.MaxValue,
+            retentionPeriodInMilliseconds: 172800000,
+            writeTimeoutInMilliseconds: 60000,
+            ownershipChecks);
+
+    private static PersistentStorageHelper.DirectoryOwnershipChecks CreateOwnershipChecks(string ownedDirectory, Func<string, bool> canChangeTimestamps)
+    {
+        using var archive = new MemoryStream();
+        using (var writer = new TarWriter(archive, TarEntryFormat.Pax, leaveOpen: true))
+        {
+            writer.WriteEntry(ownedDirectory, entryName: "directory");
+        }
+
+        archive.Position = 0;
+        using var reader = new TarReader(archive);
+        var entry = Assert.IsType<PaxTarEntry>(reader.GetNextEntry());
+        var uid = unchecked((uint)entry.Uid).ToString(CultureInfo.InvariantCulture);
+
+        // Only the reported namespace and the timestamp probe are simulated. The provider walks real, private directories.
+        return new(
+            path => path switch
+            {
+                "/proc/sys/kernel/overflowuid" => uid,
+                "/proc/self/uid_map" => $"{uid} {uid} 1",
+                _ => throw new InvalidOperationException($"Unexpected proc file '{path}'."),
+            },
+            canChangeTimestamps);
+    }
+
     [UnsupportedOSPlatform("windows")]
     private static void CreateDirectory(string path, UnixFileMode mode)
     {
