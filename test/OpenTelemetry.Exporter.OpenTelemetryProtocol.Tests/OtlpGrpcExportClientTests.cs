@@ -204,7 +204,8 @@ public class OtlpGrpcExportClientTests
         Assert.False(response.Success);
 
         var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
-        Assert.Null(grpcResponse.Status);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal(StatusCode.Unimplemented, grpcResponse.Status.Value.StatusCode);
 
         var exception = Assert.IsType<HttpRequestException>(response.Exception);
         Assert.Contains("404", exception.Message, StringComparison.Ordinal);
@@ -214,6 +215,892 @@ public class OtlpGrpcExportClientTests
 
         var logged = Assert.Single(listener.Messages, e => e.EventId == HttpRequestFailedEventId);
         Assert.Equal(ResponseBody, logged.Payload![1]);
+    }
+
+    [Theory]
+    [InlineData(400, (int)StatusCode.Internal, false)]
+    [InlineData(401, (int)StatusCode.Unauthenticated, false)]
+    [InlineData(403, (int)StatusCode.PermissionDenied, false)]
+    [InlineData(404, (int)StatusCode.Unimplemented, false)]
+    [InlineData(429, (int)StatusCode.Unavailable, true)]
+    [InlineData(500, (int)StatusCode.Unknown, false)]
+    [InlineData(501, (int)StatusCode.Unknown, false)]
+    [InlineData(502, (int)StatusCode.Unavailable, true)]
+    [InlineData(503, (int)StatusCode.Unavailable, true)]
+    [InlineData(504, (int)StatusCode.Unavailable, true)]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithoutGrpcStatus_MapsHttpStatusToGrpcStatus(
+        int httpStatusCode,
+        int expectedGrpcStatusCode,
+        bool expectedRetryable)
+    {
+        using var testHandler = new StatusCodeHttpMessageHandler((System.Net.HttpStatusCode)httpStatusCode, []);
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal((StatusCode)expectedGrpcStatusCode, grpcResponse.Status.Value.StatusCode);
+        Assert.IsType<HttpRequestException>(grpcResponse.Exception);
+        Assert.Equal(expectedRetryable, OtlpRetry.IsRetryable(grpcResponse));
+        Assert.Equal(
+            expectedRetryable,
+            OtlpRetry.TryGetGrpcRetryResult(grpcResponse, OtlpRetry.InitialBackoffMilliseconds, out _));
+    }
+
+    [Theory]
+    [InlineData(503, "3", false, (int)StatusCode.InvalidArgument, false)]
+    [InlineData(503, "7", true, (int)StatusCode.PermissionDenied, false)]
+    [InlineData(500, "14", false, (int)StatusCode.Unavailable, true)]
+    [InlineData(400, "14", true, (int)StatusCode.Unavailable, true)]
+    [InlineData(503, "8", false, (int)StatusCode.ResourceExhausted, false)]
+    [InlineData(503, "invalid", false, (int)StatusCode.Internal, false)]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithExplicitGrpcStatus_GivesGrpcStatusPrecedence(
+        int httpStatusCode,
+        string grpcStatusHeaderValue,
+        bool useTrailingHeaders,
+        int expectedGrpcStatusCode,
+        bool expectedRetryable)
+    {
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            (System.Net.HttpStatusCode)httpStatusCode,
+            [],
+            grpcStatusHeaderValue,
+            useTrailingHeaders);
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal((StatusCode)expectedGrpcStatusCode, grpcResponse.Status.Value.StatusCode);
+        Assert.IsType<HttpRequestException>(grpcResponse.Exception);
+        Assert.Equal(expectedRetryable, OtlpRetry.IsRetryable(grpcResponse));
+        Assert.Equal(
+            expectedRetryable,
+            OtlpRetry.TryGetGrpcRetryResult(grpcResponse, OtlpRetry.InitialBackoffMilliseconds, out _));
+    }
+
+    [Fact]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithHeaderStatusAndUnrelatedTrailer_UsesHeaderStatus()
+    {
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            [],
+            response =>
+            {
+                response.Headers.TryAddWithoutValidation(
+                    GrpcProtocolHelpers.StatusTrailer,
+                    ((int)StatusCode.InvalidArgument).ToString(CultureInfo.InvariantCulture));
+#if NETFRAMEWORK
+                response.EnsureTrailingHeaders();
+#endif
+                response.TrailingHeaders().TryAddWithoutValidation("x-custom-trailer", "value");
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal(StatusCode.InvalidArgument, grpcResponse.Status.Value.StatusCode);
+        Assert.False(OtlpRetry.IsRetryable(grpcResponse));
+    }
+
+    [Theory]
+    [InlineData((int)StatusCode.Unavailable, (int)StatusCode.PermissionDenied, false)]
+    [InlineData((int)StatusCode.InvalidArgument, (int)StatusCode.Unavailable, true)]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithConflictingHeaderAndTrailerStatus_UsesTrailerStatus(
+        int headerGrpcStatus,
+        int trailerGrpcStatus,
+        bool expectedRetryable)
+    {
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            [],
+            response =>
+            {
+                response.Headers.TryAddWithoutValidation(
+                    GrpcProtocolHelpers.StatusTrailer,
+                    headerGrpcStatus.ToString(CultureInfo.InvariantCulture));
+#if NETFRAMEWORK
+                response.EnsureTrailingHeaders();
+#endif
+                response.TrailingHeaders().TryAddWithoutValidation(
+                    GrpcProtocolHelpers.StatusTrailer,
+                    trailerGrpcStatus.ToString(CultureInfo.InvariantCulture));
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal((StatusCode)trailerGrpcStatus, grpcResponse.Status.Value.StatusCode);
+        Assert.Equal(expectedRetryable, OtlpRetry.IsRetryable(grpcResponse));
+    }
+
+    [Theory]
+    [InlineData("3", (int)StatusCode.InvalidArgument)]
+    [InlineData("invalid-peer-token", (int)StatusCode.Internal)]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithFailingOrInvalidGrpcStatus_PreservesHttpDiagnostics(
+        string grpcStatusValue,
+        int expectedGrpcStatusCode)
+    {
+        const int HttpRequestFailedEventId = 17;
+        const int ExportFailureEventId = 23;
+        const string ResponseBody = "upstream proxy error";
+        const string PeerGrpcMessage = "sensitive-peer-status-detail";
+
+        using var listener = new TestEventListener(OpenTelemetryProtocolExporterEventSource.Log, EventLevel.Error);
+
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            System.Text.Encoding.UTF8.GetBytes(ResponseBody),
+            response =>
+            {
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, grpcStatusValue);
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.MessageTrailer, PeerGrpcMessage);
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal((StatusCode)expectedGrpcStatusCode, grpcResponse.Status.Value.StatusCode);
+
+        var exception = Assert.IsType<HttpRequestException>(grpcResponse.Exception);
+        Assert.Contains("503", exception.Message, StringComparison.Ordinal);
+
+        Assert.DoesNotContain(listener.Messages, e => e.EventId == ExportFailureEventId);
+        var logged = Assert.Single(listener.Messages, e => e.EventId == HttpRequestFailedEventId);
+        Assert.Equal(ResponseBody, logged.Payload![1]);
+        var exceptionPayload = Assert.IsType<string>(logged.Payload![2]);
+        Assert.Contains("503", exceptionPayload, StringComparison.Ordinal);
+        Assert.DoesNotContain(PeerGrpcMessage, exceptionPayload, StringComparison.Ordinal);
+        Assert.DoesNotContain("invalid-peer-token", exceptionPayload, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithExplicitOkGrpcStatusWithoutReply_Fails(bool useTrailingHeaders)
+    {
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            [],
+            "0",
+            useTrailingHeaders);
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal(StatusCode.Internal, grpcResponse.Status.Value.StatusCode);
+        Assert.IsType<HttpRequestException>(grpcResponse.Exception);
+        Assert.False(OtlpRetry.IsRetryable(grpcResponse));
+    }
+
+    [Theory]
+    [InlineData(false, "application/grpc")]
+    [InlineData(true, "application/grpc")]
+    [InlineData(false, "application/grpc+proto")]
+    [InlineData(true, "application/grpc+proto")]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithExplicitOkGrpcStatusAndReplyFrame_Succeeds(
+        bool useTrailingHeaders,
+        string contentType)
+    {
+        // Valid Export*ServiceResponse with partial_success; also exercises a valid 10-byte int64 varint (-1, tenth byte 0x01).
+        byte[] validResponseProto = string.Equals(contentType, "application/grpc+proto", StringComparison.Ordinal)
+            ? [0x0A, 0x0F, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x12, 0x02, (byte)'o', (byte)'k']
+            : [0x0A, 0x06, 0x08, 0x02, 0x12, 0x02, (byte)'o', (byte)'k'];
+
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            BuildGrpcFrame(validResponseProto),
+            response =>
+            {
+                response.Content.Headers.ContentType = new(contentType);
+                if (useTrailingHeaders)
+                {
+#if NETFRAMEWORK
+                    response.EnsureTrailingHeaders();
+#endif
+                    response.TrailingHeaders().TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, "0");
+                }
+                else
+                {
+                    response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, "0");
+                }
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(response.Success);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("text/plain")]
+    [InlineData("text/html")]
+    [InlineData("application/json")]
+    [InlineData("application/grpc+json")]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithExplicitOkGrpcStatusAndMissingOrIncompatibleContentType_Fails(
+        string? contentType)
+    {
+        byte[] validResponseProto = [0x0A, 0x02, 0x08, 0x01];
+
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            BuildGrpcFrame(validResponseProto),
+            response =>
+            {
+                if (contentType is not null)
+                {
+                    response.Content.Headers.ContentType = new(contentType);
+                }
+
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, "0");
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal(StatusCode.Internal, grpcResponse.Status.Value.StatusCode);
+        Assert.False(OtlpRetry.IsRetryable(grpcResponse));
+    }
+
+    [Theory]
+    [InlineData(new byte[] { 0xFF })] // Truncated varint tag
+    [InlineData(new byte[] { 0x00 })] // Invalid field number 0
+    [InlineData(new byte[] { 0x88, 0x80, 0x80, 0x80, 0x10, 0x00 })] // Outer varint tag > uint.MaxValue
+    [InlineData(new byte[] { 0x08, 0x01 })] // Wrong wire type (varint) for field 1 partial_success
+    [InlineData(new byte[] { 0x0A, 0x05, 0x08, 0x01 })] // Truncated length-delimited submessage
+    [InlineData(new byte[] { 0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01 })] // Negative bounded submessage length
+    [InlineData(new byte[] { 0x0A, 0x01, 0x00 })] // Invalid submessage field number 0
+    [InlineData(new byte[] { 0x0A, 0x06, 0x88, 0x80, 0x80, 0x80, 0x10, 0x00 })] // Submessage varint tag > uint.MaxValue
+    [InlineData(new byte[] { 0x0A, 0x02, 0x0A, 0x00 })] // Wrong wire type for partial_success field 1 (rejected_*)
+    [InlineData(new byte[] { 0x0A, 0x02, 0x08, 0x80, 0x01, 0x0A, 0x00 })] // Field 1 varint crossing subEnd boundary
+    [InlineData(new byte[] { 0x0A, 0x02, 0x10, 0x01 })] // Wrong wire type for partial_success field 2 (error_message)
+    [InlineData(new byte[] { 0x0A, 0x04, 0x12, 0x02, 0xC3, 0x28 })] // Invalid UTF-8 in partial_success.error_message
+    [InlineData(new byte[] { 0x0A, 0x02, 0x18, 0x80, 0x01, 0x0A, 0x00 })] // Unknown submessage varint crossing subEnd boundary
+    [InlineData(new byte[] { 0x21, 0x01, 0x02, 0x03 })] // Truncated unknown FIXED64 field
+    [InlineData(new byte[] { 0x2A, 0x04, 0x01 })] // Truncated unknown LENGTH_DELIMITED field
+    [InlineData(new byte[] { 0x35, 0x01, 0x02 })] // Truncated unknown FIXED32 field
+    [InlineData(new byte[] { 0x1B })] // Unsupported protobuf wire type 3 (start group)
+    [InlineData(new byte[] { 0x8A, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02, 0x00 })] // 10th-byte varint overflow on tag (2^64 + 0x0A)
+    [InlineData(new byte[] { 0x0A, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02 })] // 10th-byte varint overflow on length (2^64)
+    [InlineData(new byte[] { 0x8A, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00 })] // >10-byte varint tag
+    public void SendExportRequest_UnsuccessfulHttpResponseWithExplicitOkGrpcStatusAndMalformedProtobuf_Fails(byte[] malformedPayload)
+    {
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            BuildGrpcFrame(malformedPayload ?? []),
+            response =>
+            {
+                response.Content.Headers.ContentType = new("application/grpc");
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, "0");
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal(StatusCode.Internal, grpcResponse.Status.Value.StatusCode);
+        Assert.False(OtlpRetry.IsRetryable(grpcResponse));
+    }
+
+    [Fact]
+    public void TryGetGrpcRetryDelay_MutatedTenthByteVarintAcceptedByGoogleProtobuf_MatchesReferenceDelay()
+    {
+        const string MutatedHeader =
+            "CASZEs255Wu3TDRP2DHU8tTxAxo5Cih0eXBlLmdvb2dsZWFwaXMuY29tL2dvb2dsZS5ycGMuRGVidWdJbmZvEgbImVKZ1KPYTKq6+psFGkMKKHR5cGUuZ29vZ2xlYXBpcy5jb20vZ29vZ2xlLnJwYy5SZXRyeUluZm8SFwoGCK6SysYHCgAKCxCN4Nuv////8PAO";
+
+        var delay = GrpcStatusDeserializer.TryGetGrpcRetryDelay(MutatedHeader);
+
+        Assert.Equal(new TimeSpan(23461, 9, 13, 17).Add(TimeSpan.FromTicks(8316340)), delay);
+
+        // An 11-byte varint (continuation bit set on 10th byte) is still rejected on the retry-details path.
+        byte[] elevenByteStatus = [0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01];
+        Assert.Null(GrpcStatusDeserializer.TryGetGrpcRetryDelay(Convert.ToBase64String(elevenByteStatus)));
+    }
+
+    [Fact]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithExplicitOkGrpcStatusAndUnknownForwardCompatibleFields_Succeeds()
+    {
+        // Exercises unknown fields (VARINT, FIXED64, LENGTH_DELIMITED, FIXED32) inside partial_success and at top level.
+        byte[] subMessage =
+        [
+            0x08, 0x01, // field 1 rejected = 1 (VARINT)
+            0x18, 0x2A, // unknown field 3 = 42 (VARINT)
+            0x21, 1, 2, 3, 4, 5, 6, 7, 8, // unknown field 4 (FIXED64)
+            0x2A, 0x02, 0xAA, 0xBB, // unknown field 5 (LENGTH_DELIMITED)
+            0x35, 9, 10, 11, 12, // unknown field 6 (FIXED32)
+        ];
+        byte[] outerTail =
+        [
+            0x18, 0x07, // unknown top-level field 3 (VARINT)
+            0x21, 1, 2, 3, 4, 5, 6, 7, 8, // unknown top-level field 4 (FIXED64)
+            0x2A, 0x01, 0xCC, // unknown top-level field 5 (LENGTH_DELIMITED)
+            0x35, 1, 2, 3, 4, // unknown top-level field 6 (FIXED32)
+        ];
+
+        byte[] payload = [0x0A, (byte)subMessage.Length, .. subMessage, .. outerTail];
+
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            BuildGrpcFrame(payload),
+            response =>
+            {
+                response.Content.Headers.ContentType = new("application/grpc");
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, "0");
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions { Endpoint = new Uri("http://localhost:4317") },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(response.Success);
+    }
+
+    [Theory]
+    [InlineData("null-content", false)]
+    [InlineData("invalid-compressed-flag", false)]
+    [InlineData("seekable-trailing-byte", false)]
+    [InlineData("nonseekable-valid", true)]
+    [InlineData("nonseekable-short-header", false)]
+    [InlineData("nonseekable-oversized-header", false)]
+    [InlineData("nonseekable-short-payload", false)]
+    [InlineData("nonseekable-trailing-byte", false)]
+    [InlineData("nonseekable-read-throws", false)]
+    public void HasValidOtlpResponseMessage_ValidatesGrpcFramingAndStreamModes(
+        string scenario,
+        bool expectedValid)
+    {
+        const int MaxSizeBytes = 1024;
+        byte[] validFrame = BuildGrpcFrame([0x0A, 0x02, 0x08, 0x01]);
+
+        using var httpClient = new HttpClient();
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+                MaxResponseSizeBytes = MaxSizeBytes,
+            },
+            httpClient,
+            string.Empty);
+
+        using var response = new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
+        NonSeekableChunkedStream? nonSeekableStream = null;
+        try
+        {
+            switch (scenario)
+            {
+                case "null-content":
+                    response.Content = null!;
+                    break;
+                case "invalid-compressed-flag":
+                    response.Content = new ByteArrayContent([2, 0, 0, 0, 0]);
+                    response.Content.Headers.ContentType = new("application/grpc");
+                    break;
+                case "seekable-trailing-byte":
+                    response.Content = new ByteArrayContent([.. validFrame, 0xFF]);
+                    response.Content.Headers.ContentType = new("application/grpc");
+                    break;
+                case "nonseekable-valid":
+                    nonSeekableStream = new NonSeekableChunkedStream(validFrame, maxBytesPerRead: 2);
+                    response.Content = new StreamContent(nonSeekableStream);
+                    response.Content.Headers.ContentType = new("application/grpc");
+                    break;
+                case "nonseekable-short-header":
+                    nonSeekableStream = new NonSeekableChunkedStream([0, 0, 0], maxBytesPerRead: 2);
+                    response.Content = new StreamContent(nonSeekableStream);
+                    response.Content.Headers.ContentType = new("application/grpc");
+                    break;
+                case "nonseekable-oversized-header":
+                    byte[] oversizedHeader = new byte[GrpcHeaderSize];
+                    BinaryPrimitives.WriteUInt32BigEndian(oversizedHeader.AsSpan(1, 4), MaxSizeBytes + 1);
+                    nonSeekableStream = new NonSeekableChunkedStream(oversizedHeader, maxBytesPerRead: 5);
+                    response.Content = new StreamContent(nonSeekableStream);
+                    response.Content.Headers.ContentType = new("application/grpc");
+                    break;
+                case "nonseekable-short-payload":
+                    nonSeekableStream = new NonSeekableChunkedStream([0, 0, 0, 0, 4, 0x0A, 0x02], maxBytesPerRead: 2);
+                    response.Content = new StreamContent(nonSeekableStream);
+                    response.Content.Headers.ContentType = new("application/grpc");
+                    break;
+                case "nonseekable-trailing-byte":
+                    nonSeekableStream = new NonSeekableChunkedStream([.. validFrame, 0x7F], maxBytesPerRead: 3);
+                    response.Content = new StreamContent(nonSeekableStream);
+                    response.Content.Headers.ContentType = new("application/grpc");
+                    break;
+                case "nonseekable-read-throws":
+                    nonSeekableStream = new NonSeekableChunkedStream(validFrame, maxBytesPerRead: 2, throwOnRead: true);
+                    response.Content = new StreamContent(nonSeekableStream);
+                    response.Content.Headers.ContentType = new("application/grpc");
+                    break;
+            }
+
+            var actual = exportClient.HasValidOtlpResponseMessage(response, TestContext.Current.CancellationToken);
+            Assert.Equal(expectedValid, actual);
+        }
+        finally
+        {
+            nonSeekableStream?.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, false)] // Corrupt gzip bytes with grpc-encoding: gzip
+    [InlineData(true, false, false)] // Valid gzip bytes but missing grpc-encoding: gzip header
+    [InlineData(true, true, false)] // Valid gzip bytes with grpc-encoding: gzip, but decompressed size exceeds MaxResponseSizeBytes
+    [InlineData(true, false, true)] // Valid size-bounded gzip Export*ServiceResponse with grpc-encoding: gzip
+    public void SendExportRequest_UnsuccessfulHttpResponseWithCompressedOkReply_ValidatesCompressionAndSizeLimit(
+        bool validGzip,
+        bool exceedMaxSize,
+        bool includeGrpcEncodingAndValidSize)
+    {
+        const int MaxSizeBytes = 1024;
+        byte[] compressedPayload;
+        if (!validGzip)
+        {
+            compressedPayload = new byte[24];
+            compressedPayload[0] = 0x01;
+        }
+        else
+        {
+            byte[] rawProto;
+            if (exceedMaxSize)
+            {
+                // Valid partial_success.error_message larger than MaxSizeBytes (2000 ASCII 'a' chars).
+                var messageBytes = System.Text.Encoding.ASCII.GetBytes(new string('a', 2000));
+                using var protoStream = new MemoryStream();
+                protoStream.WriteByte(0x12);
+                WriteVarint(protoStream, messageBytes.Length);
+                protoStream.Write(messageBytes, 0, messageBytes.Length);
+                var subBytes = protoStream.ToArray();
+
+                using var outerStream = new MemoryStream();
+                outerStream.WriteByte(0x0A);
+                WriteVarint(outerStream, subBytes.Length);
+                outerStream.Write(subBytes, 0, subBytes.Length);
+                rawProto = outerStream.ToArray();
+            }
+            else
+            {
+                rawProto = [0x0A, 0x02, 0x08, 0x01];
+            }
+
+            using var compressedOut = new MemoryStream();
+            using (var gzip = new GZipStream(compressedOut, CompressionMode.Compress, leaveOpen: true))
+            {
+                gzip.Write(rawProto, 0, rawProto.Length);
+            }
+
+            compressedPayload = compressedOut.ToArray();
+        }
+
+        var compressedFrame = BuildGrpcFrame(compressedPayload);
+        compressedFrame[0] = 1; // Compressed-Flag = 1
+
+        var sendGrpcEncoding = !validGzip || exceedMaxSize || includeGrpcEncodingAndValidSize;
+
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            compressedFrame,
+            response =>
+            {
+                response.Content.Headers.ContentType = new("application/grpc");
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, "0");
+                if (sendGrpcEncoding)
+                {
+                    response.Headers.TryAddWithoutValidation("grpc-encoding", "gzip");
+                }
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+                MaxResponseSizeBytes = MaxSizeBytes,
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        if (includeGrpcEncodingAndValidSize)
+        {
+            Assert.True(response.Success);
+        }
+        else
+        {
+            Assert.False(response.Success);
+            var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+            Assert.NotNull(grpcResponse.Status);
+            Assert.Equal(StatusCode.Internal, grpcResponse.Status.Value.StatusCode);
+        }
+
+        static void WriteVarint(Stream stream, int value)
+        {
+            var remaining = (uint)value;
+            while (remaining >= 0x80)
+            {
+                stream.WriteByte((byte)((remaining & 0x7F) | 0x80));
+                remaining >>= 7;
+            }
+
+            stream.WriteByte((byte)remaining);
+        }
+    }
+
+    [Theory]
+    [InlineData(1)] // Missing final byte of 8-byte gzip footer (ISIZE MSB)
+    [InlineData(4)] // Missing entire 4-byte ISIZE trailer
+    [InlineData(8)] // Missing entire 8-byte CRC32 + ISIZE gzip footer
+    [InlineData(10)] // Truncated before deflate member completion
+    public void SendExportRequest_UnsuccessfulHttpResponseWithCompressedOkReplyAndTruncatedGzipMember_Fails(int trimmedBytes)
+    {
+        byte[] rawProto = [0x0A, 0x02, 0x08, 0x01];
+        byte[] fullGzip;
+        using (var compressedOut = new MemoryStream())
+        {
+            using (var gzip = new GZipStream(compressedOut, CompressionMode.Compress, leaveOpen: true))
+            {
+                gzip.Write(rawProto, 0, rawProto.Length);
+            }
+
+            fullGzip = compressedOut.ToArray();
+        }
+
+        var truncatedGzip = fullGzip.AsSpan(0, fullGzip.Length - trimmedBytes).ToArray();
+        var compressedFrame = BuildGrpcFrame(truncatedGzip);
+        compressedFrame[0] = 1; // Compressed-Flag = 1
+
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            compressedFrame,
+            response =>
+            {
+                response.Content.Headers.ContentType = new("application/grpc");
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, "0");
+                response.Headers.TryAddWithoutValidation("grpc-encoding", "gzip");
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal(StatusCode.Internal, grpcResponse.Status.Value.StatusCode);
+        Assert.False(OtlpRetry.IsRetryable(grpcResponse));
+    }
+
+    [Fact]
+    public void SendExportRequest_OkHttpResponseWithHeaderOkGrpcStatusUnrelatedTrailerAndEmptyBody_Fails()
+    {
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.OK,
+            [],
+            response =>
+            {
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, "0");
+#if NETFRAMEWORK
+                response.EnsureTrailingHeaders();
+#endif
+                response.TrailingHeaders().TryAddWithoutValidation("x-custom-trailer", "value");
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal(StatusCode.Internal, grpcResponse.Status.Value.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithDuplicateGrpcMessage_PreservesStatusAndRetryEligibility(bool useTrailingHeaders)
+    {
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            [],
+            response =>
+            {
+                var statusValue = ((int)StatusCode.Unavailable).ToString(CultureInfo.InvariantCulture);
+                if (useTrailingHeaders)
+                {
+#if NETFRAMEWORK
+                    response.EnsureTrailingHeaders();
+#endif
+                    var trailers = response.TrailingHeaders();
+                    trailers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, statusValue);
+                    trailers.TryAddWithoutValidation(GrpcProtocolHelpers.MessageTrailer, ["first", "second"]);
+                }
+                else
+                {
+                    response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, statusValue);
+                    response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.MessageTrailer, ["first", "second"]);
+                }
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal(StatusCode.Unavailable, grpcResponse.Status.Value.StatusCode);
+        Assert.True(OtlpRetry.IsRetryable(grpcResponse));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SendExportRequest_UnsuccessfulHttpResponseWithResourceExhaustedAndRetryInfo_IsRetryable(bool useTrailingHeaders)
+    {
+        var retryDetailsHeader = CreateRetryStatusDetailsHeader(statusCode: (int)StatusCode.ResourceExhausted, retryDelaySeconds: 2);
+
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.ServiceUnavailable,
+            [],
+            ((int)StatusCode.ResourceExhausted).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            useTrailingHeaders,
+            retryDetailsHeader);
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+            },
+            httpClient,
+            string.Empty);
+
+        var buffer = BuildGrpcFrame("payload"u8.ToArray());
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+        Assert.NotNull(grpcResponse.Status);
+        Assert.Equal(StatusCode.ResourceExhausted, grpcResponse.Status.Value.StatusCode);
+        Assert.True(OtlpRetry.IsRetryable(grpcResponse));
+        Assert.True(OtlpRetry.TryGetGrpcRetryResult(grpcResponse, OtlpRetry.InitialBackoffMilliseconds, out var retryResult));
+        Assert.True(retryResult.Throttled);
+        Assert.Equal(TimeSpan.FromSeconds(2), retryResult.RetryDelay);
+    }
+
+    [Fact]
+    public void TrailingHeaders_NullRequestMessage_ReturnsEmptyCollection()
+    {
+        using var response = new HttpResponseMessage(System.Net.HttpStatusCode.BadRequest);
+
+        Assert.Null(response.RequestMessage);
+        Assert.Empty(response.TrailingHeaders());
     }
 
     [Fact]
@@ -670,6 +1557,32 @@ public class OtlpGrpcExportClientTests
         return output.ToArray();
     }
 
+    private static string CreateRetryStatusDetailsHeader(int statusCode, int retryDelaySeconds)
+    {
+        var typeUrlBytes = "type.googleapis.com/google.rpc.RetryInfo"u8.ToArray();
+
+        // RetryInfo { Duration retry_delay = 1 { int64 seconds = 1 } }
+        byte[] retryInfoBytes = [0x0A, 0x02, 0x08, (byte)retryDelaySeconds];
+
+        using var anyPayload = new MemoryStream();
+        anyPayload.WriteByte(0x0A);
+        anyPayload.WriteByte((byte)typeUrlBytes.Length);
+        anyPayload.Write(typeUrlBytes, 0, typeUrlBytes.Length);
+        anyPayload.WriteByte(0x12);
+        anyPayload.WriteByte((byte)retryInfoBytes.Length);
+        anyPayload.Write(retryInfoBytes, 0, retryInfoBytes.Length);
+        var anyBytes = anyPayload.ToArray();
+
+        using var statusPayload = new MemoryStream();
+        statusPayload.WriteByte(0x08);
+        statusPayload.WriteByte((byte)statusCode);
+        statusPayload.WriteByte(0x1A);
+        statusPayload.WriteByte((byte)anyBytes.Length);
+        statusPayload.Write(anyBytes, 0, anyBytes.Length);
+
+        return Convert.ToBase64String(statusPayload.ToArray());
+    }
+
 #if NET
     private sealed class EventSignalListener : EventListener
     {
@@ -727,11 +1640,32 @@ public class OtlpGrpcExportClientTests
 #endif
     }
 
-    private sealed class StatusCodeHttpMessageHandler(
-        System.Net.HttpStatusCode statusCode,
-        byte[] body,
-        Action<HttpResponseMessage>? configureResponse = null) : HttpMessageHandler
+    private sealed class StatusCodeHttpMessageHandler : HttpMessageHandler
     {
+        private readonly System.Net.HttpStatusCode statusCode;
+        private readonly byte[] body;
+        private readonly Action<HttpResponseMessage>? configureResponse;
+
+        public StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode statusCode,
+            byte[] body,
+            Action<HttpResponseMessage>? configureResponse = null)
+        {
+            this.statusCode = statusCode;
+            this.body = body;
+            this.configureResponse = configureResponse;
+        }
+
+        public StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode statusCode,
+            byte[] body,
+            string? grpcStatus,
+            bool useTrailingHeaders = false,
+            string? grpcStatusDetails = null)
+            : this(statusCode, body, CreateConfigureResponse(grpcStatus, useTrailingHeaders, grpcStatusDetails))
+        {
+        }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(this.CreateResponse(request));
 
@@ -740,15 +1674,50 @@ public class OtlpGrpcExportClientTests
             => this.CreateResponse(request);
 #endif
 
+        private static Action<HttpResponseMessage>? CreateConfigureResponse(
+            string? grpcStatus,
+            bool useTrailingHeaders,
+            string? grpcStatusDetails)
+        {
+            if (grpcStatus == null)
+            {
+                return null;
+            }
+
+            return response =>
+            {
+                if (useTrailingHeaders)
+                {
+#if NETFRAMEWORK
+                    response.EnsureTrailingHeaders();
+#endif
+                    var trailingHeaders = response.TrailingHeaders();
+                    trailingHeaders.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, grpcStatus);
+                    if (grpcStatusDetails != null)
+                    {
+                        trailingHeaders.TryAddWithoutValidation(OtlpGrpcExportClient.GrpcStatusDetailsHeader, grpcStatusDetails);
+                    }
+                }
+                else
+                {
+                    response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, grpcStatus);
+                    if (grpcStatusDetails != null)
+                    {
+                        response.Headers.TryAddWithoutValidation(OtlpGrpcExportClient.GrpcStatusDetailsHeader, grpcStatusDetails);
+                    }
+                }
+            };
+        }
+
         private HttpResponseMessage CreateResponse(HttpRequestMessage request)
         {
-            var response = new HttpResponseMessage(statusCode)
+            var response = new HttpResponseMessage(this.statusCode)
             {
                 RequestMessage = request,
-                Content = new ByteArrayContent(body),
+                Content = new ByteArrayContent(this.body),
             };
 
-            configureResponse?.Invoke(response);
+            this.configureResponse?.Invoke(response);
             return response;
         }
     }
@@ -892,5 +1861,53 @@ public class OtlpGrpcExportClientTests
 
             return response;
         }
+    }
+
+    private sealed class NonSeekableChunkedStream(byte[] data, int maxBytesPerRead, bool throwOnRead = false) : Stream
+    {
+        private int offset;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (throwOnRead)
+            {
+                throw new IOException("Simulated stream read failure.");
+            }
+
+            var remaining = data.Length - this.offset;
+            if (remaining <= 0)
+            {
+                return 0;
+            }
+
+            var toCopy = Math.Min(Math.Min(count, maxBytesPerRead), remaining);
+            Array.Copy(data, this.offset, buffer, offset, toCopy);
+            this.offset += toCopy;
+            return toCopy;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

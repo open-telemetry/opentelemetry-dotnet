@@ -44,6 +44,16 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
     // We need the entire response content to ensure that the response trailers are received
     internal override HttpCompletionOption CompletionOption => HttpCompletionOption.ResponseContentRead;
 
+    // Minimal valid RFC 1952 empty gzip member (10-byte header, 2-byte empty BFINAL deflate block, 8-byte zero CRC32/ISIZE footer).
+    // Appending a complete empty member forces GZipStream to finish and validate the preceding member's 8-byte trailer instead of
+    // returning 0 at end-of-stream before the footer has been consumed.
+    private static ReadOnlySpan<byte> EmptyGzipMember =>
+    [
+        0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+        0x03, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+
 #if NET
     // See https://vcsjones.dev/csharp-readonly-span-bytes-static/
     private static ReadOnlySpan<byte> GrpcFrameHeader => [0, 0, 0, 0, 0];
@@ -83,7 +93,38 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
 
             if (!httpResponse.IsSuccessStatusCode)
             {
-                // Handle non-retryable HTTP errors.
+                var errorTrailingHeaders = httpResponse.TrailingHeaders();
+                string? errorGrpcStatusDetailsHeader = null;
+
+                if (!GrpcProtocolHelpers.TryGetResponseStatus(
+                    httpResponse,
+                    errorTrailingHeaders,
+                    out var errorStatus,
+                    out var errorStatusHeaders,
+                    fallbackToHeadersWhenTrailersPresent: true,
+                    throwOnMultipleMessageValues: false))
+                {
+                    var mappedStatusCode = GrpcProtocolHelpers.ResolveGrpcStatusCode(httpResponse.StatusCode);
+                    errorStatus = new Status(mappedStatusCode, $"Bad gRPC response. HTTP status code: {(int)httpResponse.StatusCode}");
+                }
+                else if (errorStatus.StatusCode == StatusCode.OK)
+                {
+                    if (this.HasValidOtlpResponseMessage(httpResponse, cancellationToken))
+                    {
+                        OpenTelemetryProtocolExporterEventSource.Log.ExportSuccess(this.Endpoint, "Export completed successfully.");
+                        return SuccessExportResponse;
+                    }
+
+                    errorStatus = new Status(StatusCode.Internal, "Failed to deserialize response message.");
+                }
+                else if (errorStatus.StatusCode is StatusCode.ResourceExhausted or StatusCode.Unavailable)
+                {
+                    errorGrpcStatusDetailsHeader = GrpcProtocolHelpers.GetHeaderValue(
+                        errorStatusHeaders,
+                        GrpcStatusDetailsHeader,
+                        throwOnMultipleValues: false);
+                }
+
                 var ex = CreateStatusCodeException(httpResponse);
 
                 if (OpenTelemetryProtocolExporterEventSource.Log.IsEnabled(EventLevel.Error, EventKeywords.All))
@@ -98,8 +139,8 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
                     success: false,
                     deadlineUtc: deadlineUtc,
                     exception: ex,
-                    status: null,
-                    grpcStatusDetailsHeader: null);
+                    status: errorStatus,
+                    grpcStatusDetailsHeader: errorGrpcStatusDetailsHeader);
             }
 
             var trailingHeaders = httpResponse.TrailingHeaders();
@@ -234,6 +275,123 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
         }
     }
 
+    internal bool HasValidOtlpResponseMessage(HttpResponseMessage httpResponse, CancellationToken cancellationToken)
+    {
+        if (httpResponse.Content is not { } content || !IsGrpcProtobufContentType(content))
+        {
+            return false;
+        }
+
+        try
+        {
+#if NET
+            var stream = content.ReadAsStream(cancellationToken);
+#else
+            var stream = content.ReadAsStreamAsync().GetAwaiter().GetResult();
+#endif
+            var initialPosition = stream.CanSeek ? stream.Position : 0;
+            try
+            {
+                var header = new byte[GrpcMessageHeaderSize];
+                var headerBytesRead = 0;
+                while (headerBytesRead < GrpcMessageHeaderSize)
+                {
+                    var read = stream.Read(header, headerBytesRead, GrpcMessageHeaderSize - headerBytesRead);
+                    if (read == 0)
+                    {
+                        return false;
+                    }
+
+                    headerBytesRead += read;
+                }
+
+                // gRPC Compressed-Flag must be 0 (uncompressed) or 1 (compressed).
+                if (header[0] is not (0 or 1))
+                {
+                    return false;
+                }
+
+                var messageLength = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(1, 4));
+                if ((header[0] == 1 && messageLength < (uint)EmptyGzipMember.Length) || messageLength > (uint)this.MaxResponseSizeBytes)
+                {
+                    return false;
+                }
+
+                if (stream.CanSeek && stream.Length - stream.Position != messageLength)
+                {
+                    return false;
+                }
+
+                var frameLength = (int)messageLength;
+                var framePayload = new byte[header[0] == 1 ? frameLength + EmptyGzipMember.Length : frameLength];
+                var payloadBytesRead = 0;
+                while (payloadBytesRead < frameLength)
+                {
+                    var read = stream.Read(framePayload, payloadBytesRead, frameLength - payloadBytesRead);
+                    if (read == 0)
+                    {
+                        return false;
+                    }
+
+                    payloadBytesRead += read;
+                }
+
+                if (!stream.CanSeek && stream.ReadByte() != -1)
+                {
+                    return false;
+                }
+
+                if (header[0] == 0)
+                {
+                    return GrpcStatusDeserializer.TryValidateExportResponsePayload(framePayload, frameLength);
+                }
+
+                var grpcEncoding = GrpcProtocolHelpers.GetHeaderValue(httpResponse.Headers, "grpc-encoding", throwOnMultipleValues: false);
+                if (!string.Equals(grpcEncoding, "gzip", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                EmptyGzipMember.CopyTo(framePayload.AsSpan(frameLength));
+
+                using var compressedStream = new MemoryStream(framePayload, 0, framePayload.Length, writable: false);
+                using var gzipStream = new GZipStream(compressedStream, CompressionMode.Decompress);
+                using var decompressedStream = new MemoryStream();
+                var scratch = new byte[4096];
+                long totalDecompressed = 0;
+                while (true)
+                {
+                    var read = gzipStream.Read(scratch, 0, scratch.Length);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    totalDecompressed += read;
+                    if (totalDecompressed > this.MaxResponseSizeBytes)
+                    {
+                        return false;
+                    }
+
+                    decompressedStream.Write(scratch, 0, read);
+                }
+
+                return GrpcStatusDeserializer.TryValidateExportResponsePayload(decompressedStream.GetBuffer(), (int)totalDecompressed);
+            }
+            finally
+            {
+                if (stream.CanSeek)
+                {
+                    stream.Position = initialPosition;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     protected override HttpContent CreateHttpContent(byte[] buffer, int contentLength) =>
         this.CompressionEnabled
             ? this.CreateGZipHttpContent(buffer, contentLength)
@@ -241,6 +399,13 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
 
     private static bool IsTransientNetworkError(HttpRequestException ex) =>
         ex.InnerException is SocketException { SocketErrorCode: SocketError.TimedOut or SocketError.ConnectionReset or SocketError.HostUnreachable or SocketError.ConnectionRefused };
+
+    private static bool IsGrpcProtobufContentType(HttpContent content)
+    {
+        var mediaType = content.Headers.ContentType?.MediaType;
+        return string.Equals(mediaType, "application/grpc", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(mediaType, "application/grpc+proto", StringComparison.OrdinalIgnoreCase);
+    }
 
     private StreamContent CreateGZipHttpContent(byte[] buffer, int contentLength)
     {
