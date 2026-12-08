@@ -55,8 +55,12 @@ internal sealed class HttpRetryTestCase
         new HttpRetryTestCase("ResponseEnded HttpRequestError", [new(statusCode: null, httpRequestException: new(HttpRequestError.ResponseEnded))]),
         new HttpRetryTestCase("ConfigurationLimitExceeded HttpRequestError", [new(statusCode: null, expectedSuccess: false, httpRequestException: new(HttpRequestError.ConfigurationLimitExceeded))]),
 #endif
-        new HttpRetryTestCase("GatewayTimeout", [new(statusCode: HttpStatusCode.GatewayTimeout, throttleDelay: TimeSpan.FromSeconds(1))]),
+        new HttpRetryTestCase("RequestTimeout", [new(statusCode: HttpStatusCode.RequestTimeout)]),
+        new HttpRetryTestCase("RequestTimeout w/ Retry-After", [new(statusCode: HttpStatusCode.RequestTimeout, throttleDelay: TimeSpan.FromSeconds(1), expectedThrottled: true)]),
+        new HttpRetryTestCase("BadGateway w/ Retry-After", [new(statusCode: HttpStatusCode.BadGateway, throttleDelay: TimeSpan.FromSeconds(1), expectedThrottled: true)]),
+        new HttpRetryTestCase("GatewayTimeout w/ Retry-After", [new(statusCode: HttpStatusCode.GatewayTimeout, throttleDelay: TimeSpan.FromSeconds(1), expectedThrottled: true)]),
         new HttpRetryTestCase("ServiceUnavailable", [new(statusCode: HttpStatusCode.ServiceUnavailable, throttleDelay: TimeSpan.FromSeconds(1), expectedThrottled: true)]),
+        new HttpRetryTestCase("InternalServerError w/ Retry-After", [new(statusCode: HttpStatusCode.InternalServerError, throttleDelay: TimeSpan.FromSeconds(1), expectedSuccess: false)]),
 
         // A "Retry-After: 0" is clamped to a non-zero minimum
         new HttpRetryTestCase("ServiceUnavailable w/ zero Retry-After", [new(statusCode: HttpStatusCode.ServiceUnavailable, throttleDelay: TimeSpan.Zero, expectedThrottled: true, expectedRetryDelay: MinThrottleDelay, expectedNextRetryDelayMilliseconds: 150)]),

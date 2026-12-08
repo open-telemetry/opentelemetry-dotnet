@@ -50,11 +50,12 @@ public class OtlpExporterRetryTransmissionHandlerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void TrySubmitRequest_RetryCompletesBeforeDeadline_Succeeds(bool useGrpc)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TrySubmitRequest_RetryCompletesBeforeDeadline_Succeeds(bool useGrpc, bool useTrailersOnly)
     {
-        using var httpHandler = new RetriedRequestHttpMessageHandler(useGrpc, stallRetry: false);
+        using var httpHandler = new RetriedRequestHttpMessageHandler(useGrpc, stallRetry: false, useTrailersOnly);
         using var httpClient = new HttpClient(httpHandler, disposeHandler: false);
         var exportClient = CreateExportClient(useGrpc, httpClient);
         using var transmissionHandler = new OtlpExporterRetryTransmissionHandler(exportClient, timeoutMilliseconds: 10_000);
@@ -236,7 +237,7 @@ public class OtlpExporterRetryTransmissionHandlerTests
         return [.. encoded];
     }
 
-    private sealed class RetriedRequestHttpMessageHandler(bool useGrpc, bool stallRetry) : HttpMessageHandler
+    private sealed class RetriedRequestHttpMessageHandler(bool useGrpc, bool stallRetry, bool useTrailersOnly = false) : HttpMessageHandler
     {
         public int SendCount { get; private set; }
 
@@ -271,10 +272,13 @@ public class OtlpExporterRetryTransmissionHandlerTests
             {
                 response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/grpc");
 #if NETFRAMEWORK
-                response.EnsureTrailingHeaders();
+                if (!useTrailersOnly)
+                {
+                    response.EnsureTrailingHeaders();
+                }
 #endif
-                var trailingHeaders = response.TrailingHeaders();
-                trailingHeaders.Add("grpc-status", this.SendCount == 1 ? "8" : "0");
+                var statusHeaders = useTrailersOnly ? response.Headers : response.TrailingHeaders();
+                statusHeaders.Add("grpc-status", this.SendCount == 1 ? "8" : "0");
                 if (this.SendCount == 1)
                 {
                     var status = new Google.Rpc.Status
@@ -282,7 +286,7 @@ public class OtlpExporterRetryTransmissionHandlerTests
                         Code = 8,
                         Details = { Any.Pack(new Google.Rpc.RetryInfo { RetryDelay = new Duration { Seconds = 1 } }) },
                     };
-                    trailingHeaders.Add(OtlpGrpcExportClient.GrpcStatusDetailsHeader, Convert.ToBase64String(status.ToByteArray()));
+                    statusHeaders.Add(OtlpGrpcExportClient.GrpcStatusDetailsHeader, Convert.ToBase64String(status.ToByteArray()));
                 }
             }
             else if (this.SendCount == 1)
