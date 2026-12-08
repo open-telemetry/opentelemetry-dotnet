@@ -23,13 +23,13 @@ Notes](../../RELEASENOTES.md).
 * With experimental retry enabled, the OTLP/HTTP exporter retries
   `408 Request Timeout`. In-memory retry honors `Retry-After` for all
   retryable HTTP status codes.
+  ([#8215](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8215))
 
 * The OTLP/gRPC exporter preserves the gRPC status when a response contains
   duplicate retry metadata. With experimental retry enabled, it uses
   `RetryInfo` from trailers-only responses to determine retry eligibility
   and redacts malformed retry metadata in diagnostic warnings.
-
-<!-- Add the opentelemetry-dotnet pull request link to both entries. -->
+  ([#8215](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8215))
 
 ## 1.22.0-rc.1
 
