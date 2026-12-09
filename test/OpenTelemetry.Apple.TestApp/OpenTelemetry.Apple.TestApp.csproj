@@ -105,10 +105,10 @@
   <Target Name="RemoveInvalidHotReloadSignature"
           AfterTargets="BeforeCodesign"
           Condition="'$(TargetFramework)' == 'net10.0-ios'
-                     And '$(RuntimeIdentifier)' == 'iossimulator-arm64'
-                     And '$(EnableCodeSigning)' != 'false'
-                     And '$(AppBundleDir)' != ''
-                     And $([MSBuild]::IsOSPlatform('OSX'))">
+                      And '$(RuntimeIdentifier)' == 'iossimulator-arm64'
+                      And '$(EnableCodeSigning)' != 'false'
+                      And '$(AppBundleDir)' != ''
+                      And $([MSBuild]::IsOSPlatform('OSX'))">
     <PropertyGroup>
       <_HotReloadLibrary>$([MSBuild]::NormalizePath('$(AppBundleDir)', 'libmono-component-hot_reload.dylib'))</_HotReloadLibrary>
     </PropertyGroup>
