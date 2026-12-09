@@ -108,6 +108,12 @@ jobs:
         echo "DEVELOPER_DIR=${developer_dir}" >> "${GITHUB_ENV}"
         xcodebuild -version
 
+    - name: Sync runner clock
+      shell: bash
+      timeout-minutes: 1
+      continue-on-error: true
+      run: sudo sntp -sS time.windows.com
+
     - name: Run Apple end-to-end tests on the simulator
       shell: bash
       env:
