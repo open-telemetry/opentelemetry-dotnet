@@ -46,6 +46,9 @@ internal sealed class SelfDiagnosticsSinkManager
     private readonly Func<TextWriter>? stderrWriter;
     private readonly TimeSpan? fileRetryInterval;
 
+    // The files created by the file sinks of this manager, which outlives each of them.
+    private readonly HashSet<string> createdFiles = new(StringComparer.Ordinal);
+
     private SelfDiagnosticsFileSink? fileSink;
     private SelfDiagnosticsConsoleSink? consoleSink;
 
@@ -134,7 +137,8 @@ internal sealed class SelfDiagnosticsSinkManager
             this.reportError,
             this.fileRetryInterval,
             excludeFromPruning: this.fileSink?.CurrentFilePath,
-            announceLogFile: configuration.AnnounceLogFile);
+            announceLogFile: configuration.AnnounceLogFile,
+            createdFiles: this.createdFiles);
 
         this.activeFileDirectory = configuration.LogDirectory;
         this.activeFileSizeLimitKilobytes = configuration.FileSizeLimitKilobytes;

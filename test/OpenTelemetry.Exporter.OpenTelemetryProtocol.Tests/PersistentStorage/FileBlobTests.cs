@@ -4,6 +4,7 @@
 using System.Text;
 using OpenTelemetry.PersistentStorage.Abstractions;
 using OpenTelemetry.PersistentStorage.FileSystem;
+using OpenTelemetry.Tests;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Tests.PersistentStorage;
 
@@ -117,7 +118,8 @@ public class FileBlobTests
     [Fact]
     public void FileBlobTests_DeleteFailsAfterLeaseIsExpired()
     {
-        var testDirectory = new DirectoryInfo(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        using var temp = new TemporaryDirectory();
+        var testDirectory = new DirectoryInfo(Path.Combine(temp.Path, "storage"));
 
         // set maintenance job interval to 2 ms, with enough space to store the blob
         using var storage = new FileBlobProvider(testDirectory.FullName, maxSizeInBytes: 100, maintenancePeriodInMilliseconds: 2);
@@ -139,8 +141,6 @@ public class FileBlobTests
         // Assert
         Assert.True(storage.TryGetBlob(out var outputBlob));
         Assert.NotNull(outputBlob);
-
-        testDirectory.Delete(true);
     }
 
     [Fact]
@@ -176,5 +176,46 @@ public class FileBlobTests
         var blob = new FileBlob(nonExistingPath);
 
         Assert.False(blob.TryWrite([]));
+    }
+
+    [Fact]
+    public void BlobOperations_DirectoryIsNoLongerTrusted_PreserveBlob()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = Path.Combine(temp.Path, PersistentStorageHelper.GetUniqueFileName(".blob"));
+        var data = new byte[] { 1, 2, 3 };
+        File.WriteAllBytes(path, data);
+        var blob = new FileBlob(path, directorySizeTracker: null, isDirectoryTrusted: () => false);
+
+        Assert.False(blob.TryRead(out var content));
+        Assert.Null(content);
+        Assert.False(blob.TryLease(1000));
+        Assert.False(blob.TryWrite([4, 5, 6]));
+        Assert.False(blob.TryDelete());
+        Assert.Equal([path], Directory.GetFiles(temp.Path));
+        Assert.Equal(data, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void TryRead_BlobRemovedDuringDirectoryRecheck_DiscardsContent()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = Path.Combine(temp.Path, PersistentStorageHelper.GetUniqueFileName(".blob"));
+        File.WriteAllBytes(path, [1, 2, 3]);
+
+        var checks = 0;
+        var blob = new FileBlob(path, directorySizeTracker: null, isDirectoryTrusted: () =>
+        {
+            if (++checks == 2)
+            {
+                File.Delete(path);
+            }
+
+            return true;
+        });
+
+        Assert.False(blob.TryRead(out var content));
+        Assert.Null(content);
+        Assert.Equal(2, checks);
     }
 }

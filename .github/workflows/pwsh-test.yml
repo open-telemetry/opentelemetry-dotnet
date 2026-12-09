@@ -30,7 +30,7 @@ jobs:
     steps:
 
     - name: Checkout code
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      uses: actions/checkout@v7.0.1
       with:
         filter: 'tree:0'
         persist-credentials: false
@@ -41,7 +41,7 @@ jobs:
       run: ./build/scripts/tests/RunTests.ps1
 
     - name: Upload code coverage
-      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      uses: codecov/codecov-action@v7.1.1
       continue-on-error: true
       timeout-minutes: 5
       env:
@@ -58,7 +58,7 @@ jobs:
 
     - name: Upload test results
       if: ${{ !cancelled() && hashFiles('build/scripts/tests/testResults.xml') != '' }}
-      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      uses: codecov/codecov-action@v7.1.1
       continue-on-error: true
       timeout-minutes: 5
       env:

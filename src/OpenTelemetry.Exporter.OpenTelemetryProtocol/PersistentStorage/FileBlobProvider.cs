@@ -25,6 +25,7 @@ public class FileBlobProvider : PersistentBlobProvider, IDisposable
     private readonly int writeTimeoutInMilliseconds;
     private readonly System.Timers.Timer maintenanceTimer;
     private readonly bool checkPermissions;
+    private readonly PersistentStorageHelper.DirectoryOwnershipChecks? ownershipChecks;
     private int directoryRejected;
     private bool disposedValue;
 
@@ -62,8 +63,8 @@ public class FileBlobProvider : PersistentBlobProvider, IDisposable
     /// path exceeds system defined maximum length.
     /// </exception>
     /// <exception cref="UnauthorizedAccessException">
-    /// insufficient privileges for provided path, or, on .NET on non-Windows platforms, the
-    /// path is not owned by the current user or its contents could be changed by another user.
+    /// Insufficient privileges for the provided path, or the .NET 10 or later assembly on a non-Windows platform
+    /// found a path that is owned by another user or can be changed by another user.
     /// </exception>
     /// <exception cref="NotSupportedException">
     /// path contains a colon character (:) that is not part of a drive label ("C:\").
@@ -89,8 +90,8 @@ public class FileBlobProvider : PersistentBlobProvider, IDisposable
     /// class, optionally without verifying that the storage directory is private to the current user.
     /// </summary>
     /// <remarks>
-    /// Blobs are replayed with the credentials of the application, so on .NET on non-Windows platforms the
-    /// storage directory is verified to not be changeable by other users. Only disable the verification
+    /// Blobs are replayed with the credentials of the application, so the .NET 10 or later assembly on non-Windows
+    /// platforms verifies that the storage directory is private to the current user. Only disable the verification
     /// when the permissions of the directory cannot be made to satisfy it, such as on a volume that
     /// does not support them, and the directory is otherwise protected from other users.
     /// The default maximum size, maintenance period, retention period and write timeout are used.
@@ -99,17 +100,17 @@ public class FileBlobProvider : PersistentBlobProvider, IDisposable
     /// Sets file storage folder location where blobs are stored.
     /// </param>
     /// <param name="checkPermissions">
-    /// Whether to verify, on .NET on non-Windows platforms, that the storage directory is owned by the current user
-    /// and cannot be changed by other users, including any directory in its path.
-    /// The check is repeated before blobs are listed, created or removed.
+    /// Whether the .NET 10 or later assembly on non-Windows platforms verifies that the current user owns the storage
+    /// directory and that its path is protected from changes by other users.
+    /// The check is repeated before blobs are listed, created, read, leased, written to or removed.
     /// </param>
     /// <exception cref="ArgumentNullException">
     /// path is null.
     /// </exception>
     /// <exception cref="UnauthorizedAccessException">
-    /// insufficient privileges for provided path, or, when <paramref name="checkPermissions"/> is
-    /// <see langword="true"/> on .NET on non-Windows platforms, the path is not owned by the current user
-    /// or its contents could be changed by another user.
+    /// Insufficient privileges for the provided path, or the .NET 10 or later assembly on a non-Windows platform
+    /// found a path that is owned by another user or can be changed by another user when
+    /// <paramref name="checkPermissions"/> is <see langword="true"/>.
     /// </exception>
     public FileBlobProvider(string path, bool checkPermissions)
         : this(path, checkPermissions, 52428800, 120000, 172800000, 60000)
@@ -122,16 +123,18 @@ public class FileBlobProvider : PersistentBlobProvider, IDisposable
         long maxSizeInBytes,
         int maintenancePeriodInMilliseconds,
         long retentionPeriodInMilliseconds,
-        int writeTimeoutInMilliseconds)
+        int writeTimeoutInMilliseconds,
+        PersistentStorageHelper.DirectoryOwnershipChecks? ownershipChecks = null)
     {
         Guard.ThrowIfNull(path);
 
         // TODO: Validate time period values
         this.checkPermissions = checkPermissions;
+        this.ownershipChecks = ownershipChecks;
 
         // A relative path is resolved once, so that the directory that is verified is the directory that is always used
         // for blobs and for size tracking, even if the current directory of the process is changed after this point.
-        this.DirectoryPath = PersistentStorageHelper.CreateSubdirectory(Path.GetFullPath(path), checkPermissions);
+        this.DirectoryPath = PersistentStorageHelper.CreateSubdirectory(Path.GetFullPath(path), checkPermissions, ownershipChecks);
         this.directorySizeTracker = new DirectorySizeTracker(maxSizeInBytes, this.DirectoryPath);
         this.retentionPeriodInMilliseconds = retentionPeriodInMilliseconds;
         this.writeTimeoutInMilliseconds = writeTimeoutInMilliseconds;
@@ -237,7 +240,7 @@ public class FileBlobProvider : PersistentBlobProvider, IDisposable
         {
             if (!Directory.Exists(this.DirectoryPath))
             {
-                PersistentStorageHelper.CreateSubdirectory(this.DirectoryPath, this.checkPermissions);
+                PersistentStorageHelper.CreateSubdirectory(this.DirectoryPath, this.checkPermissions, this.ownershipChecks);
             }
         }
         catch (Exception)
@@ -246,8 +249,8 @@ public class FileBlobProvider : PersistentBlobProvider, IDisposable
         }
 
         // The directory may have been removed and replaced by another user since it was last verified (for example
-        // beneath a sticky directory such as /tmp, where only its owner can remove it), so it is verified again
-        // even when it exists, and no files are removed from it if it can no longer be trusted.
+        // after it was removed by an operator), so it is verified again even when it exists, and no files are
+        // removed from it if it can no longer be trusted.
         if (!this.IsDirectoryTrusted())
         {
             return;
@@ -263,7 +266,7 @@ public class FileBlobProvider : PersistentBlobProvider, IDisposable
     {
         try
         {
-            PersistentStorageHelper.VerifyDirectory(this.DirectoryPath, this.checkPermissions);
+            PersistentStorageHelper.VerifyDirectory(this.DirectoryPath, this.checkPermissions, this.ownershipChecks);
             Volatile.Write(ref this.directoryRejected, 0);
             return true;
         }
