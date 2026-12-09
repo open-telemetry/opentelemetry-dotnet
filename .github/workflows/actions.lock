@@ -33,7 +33,7 @@ workflows:
         - 'aurornz/paths-filter@v5.1.0'
     '.github/workflows/codeql-analysis-steps.yml':
         - 'actions/checkout@v7.0.1'
-        - 'github/codeql-action@v4.39.5'
+        - 'github/codeql-action@v4.39.6'
     '.github/workflows/codeql-analysis.yml': []
     '.github/workflows/concurrency-tests.yml':
         - 'actions/checkout@v7.0.1'
@@ -178,9 +178,9 @@ dependencies:
         commit: 'sha1-3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7'
         owner_id: 1828270
         repo_id: 329203602
-    'github/codeql-action@v4.39.5':
-        ref: 'v4.39.5'
-        commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
+    'github/codeql-action@v4.39.6':
+        ref: 'v4.39.6'
+        commit: 'sha1-819595899d1cfe1cc8699600736abce75d59edb3'
         owner_id: 9919
         repo_id: 259445878
     'martincostello/lint-actions-powershell@v1.0.2':
