@@ -18,6 +18,7 @@
 // limitations under the License.
 
 using System.Globalization;
+using System.Net;
 #if NETFRAMEWORK
 using System.Net.Http;
 #endif
@@ -32,6 +33,16 @@ internal static class GrpcProtocolHelpers
 
     public static Status GetResponseStatus(HttpResponseMessage httpResponse, HttpHeaders trailingHeaders)
     {
+        _ = TryGetResponseStatus(httpResponse, trailingHeaders, out var status, out _);
+        return status;
+    }
+
+    public static bool TryGetResponseStatus(
+        HttpResponseMessage httpResponse,
+        HttpHeaders trailingHeaders,
+        out Status status,
+        out HttpHeaders? statusHeaders)
+    {
         try
         {
 #if NET
@@ -40,29 +51,46 @@ internal static class GrpcProtocolHelpers
             var hasTrailingHeaders = trailingHeaders.Any();
 #endif
 
-            return hasTrailingHeaders
-                ? GetStatusCore(trailingHeaders)
-                : GetStatusCore(httpResponse.Headers);
+            if (hasTrailingHeaders && TryGetStatusCore(trailingHeaders, out status))
+            {
+                statusHeaders = trailingHeaders;
+                return true;
+            }
+
+            if (TryGetStatusCore(httpResponse.Headers, out status))
+            {
+                statusHeaders = httpResponse.Headers;
+                return true;
+            }
+
+            statusHeaders = null;
+            status = Status.NoReply;
+            return false;
         }
         catch (Exception ex)
         {
             // Handle error from parsing badly formed status
-            return new Status(StatusCode.Internal, ex.Message, ex);
+            statusHeaders = null;
+            status = new Status(StatusCode.Internal, ex.Message, ex);
+            return true;
         }
     }
 
-    public static Status GetStatusCore(HttpHeaders headers)
+    public static Status GetStatusCore(HttpHeaders headers) =>
+        TryGetStatusCore(headers, out var status) ? status : Status.NoReply;
+
+    public static bool TryGetStatusCore(HttpHeaders headers, out Status status)
     {
         var grpcStatus = GetHeaderValue(headers, StatusTrailer);
 
         // grpc-status is a required trailer
         if (grpcStatus == null)
         {
-            return Status.NoReply;
+            status = Status.NoReply;
+            return false;
         }
 
-        int statusValue;
-        if (!int.TryParse(grpcStatus, NumberStyles.None, CultureInfo.InvariantCulture, out statusValue))
+        if (!int.TryParse(grpcStatus, NumberStyles.None, CultureInfo.InvariantCulture, out var statusValue))
         {
             throw new InvalidOperationException("Unexpected grpc-status value: " + grpcStatus);
         }
@@ -79,8 +107,29 @@ internal static class GrpcProtocolHelpers
             grpcMessage = Uri.UnescapeDataString(grpcMessage);
         }
 
-        return new Status((StatusCode)statusValue, grpcMessage ?? string.Empty);
+        status = new Status((StatusCode)statusValue, grpcMessage ?? string.Empty);
+        return true;
     }
+
+    // https://grpc.github.io/grpc/core/md_doc_http-grpc-status-mapping.html
+#pragma warning disable IDE0072 // Add missing cases
+    public static StatusCode ResolveGrpcStatusCode(HttpStatusCode httpStatusCode) => httpStatusCode switch
+#pragma warning restore IDE0072 // Add missing cases
+    {
+        HttpStatusCode.BadRequest => StatusCode.Internal,
+        HttpStatusCode.Unauthorized => StatusCode.Unauthenticated,
+        HttpStatusCode.Forbidden => StatusCode.PermissionDenied,
+        HttpStatusCode.NotFound => StatusCode.Unimplemented,
+#if NETSTANDARD2_1_OR_GREATER || NET
+        HttpStatusCode.TooManyRequests => StatusCode.Unavailable,
+#else
+        (HttpStatusCode)429 => StatusCode.Unavailable,
+#endif
+        HttpStatusCode.BadGateway => StatusCode.Unavailable,
+        HttpStatusCode.ServiceUnavailable => StatusCode.Unavailable,
+        HttpStatusCode.GatewayTimeout => StatusCode.Unavailable,
+        _ => StatusCode.Unknown,
+    };
 
     public static string? GetHeaderValue(HttpHeaders? headers, string name, bool first = false)
     {

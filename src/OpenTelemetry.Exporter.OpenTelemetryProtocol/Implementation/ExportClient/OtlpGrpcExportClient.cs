@@ -83,23 +83,48 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
 
             if (!httpResponse.IsSuccessStatusCode)
             {
-                // Handle non-retryable HTTP errors.
-                var ex = CreateStatusCodeException(httpResponse);
-
-                if (OpenTelemetryProtocolExporterEventSource.Log.IsEnabled(EventLevel.Error, EventKeywords.All))
+                var errorTrailingHeaders = httpResponse.TrailingHeaders();
+                if (!GrpcProtocolHelpers.TryGetResponseStatus(httpResponse, errorTrailingHeaders, out var errorStatus, out var errorStatusHeaders))
                 {
-                    // The body was buffered with the response, as CompletionOption is ResponseContentRead,
-                    // so reading it cannot block and does not need to be bounded by the deadline.
-                    var response = TryGetResponseBody(httpResponse, Math.Min(this.MaxResponseSizeBytes, MaxLoggedResponseSizeBytes), cancellationToken);
-                    OpenTelemetryProtocolExporterEventSource.Log.HttpRequestFailed(this.Endpoint, response, ex);
+                    var ex = CreateStatusCodeException(httpResponse);
+
+                    if (OpenTelemetryProtocolExporterEventSource.Log.IsEnabled(EventLevel.Error, EventKeywords.All))
+                    {
+                        // The body was buffered with the response, as CompletionOption is ResponseContentRead,
+                        // so reading it cannot block and does not need to be bounded by the deadline.
+                        var response = TryGetResponseBody(httpResponse, Math.Min(this.MaxResponseSizeBytes, MaxLoggedResponseSizeBytes), cancellationToken);
+                        OpenTelemetryProtocolExporterEventSource.Log.HttpRequestFailed(this.Endpoint, response, ex);
+                    }
+
+                    var mappedStatusCode = GrpcProtocolHelpers.ResolveGrpcStatusCode(httpResponse.StatusCode);
+                    return new ExportClientGrpcResponse(
+                        success: false,
+                        deadlineUtc: deadlineUtc,
+                        exception: ex,
+                        status: new Status(mappedStatusCode, $"Bad gRPC response. HTTP status code: {(int)httpResponse.StatusCode}"),
+                        grpcStatusDetailsHeader: null);
                 }
+
+                if (errorStatus.StatusCode == StatusCode.OK)
+                {
+                    OpenTelemetryProtocolExporterEventSource.Log.ExportSuccess(this.Endpoint, "Export completed successfully.");
+                    return SuccessExportResponse;
+                }
+
+                string? errorGrpcStatusDetailsHeader = null;
+                if (errorStatus.StatusCode is StatusCode.ResourceExhausted or StatusCode.Unavailable)
+                {
+                    errorGrpcStatusDetailsHeader = GrpcProtocolHelpers.GetHeaderValue(errorStatusHeaders, GrpcStatusDetailsHeader);
+                }
+
+                OpenTelemetryProtocolExporterEventSource.Log.ExportFailure(this.Endpoint, "Export failed due to unexpected status code.", errorStatus);
 
                 return new ExportClientGrpcResponse(
                     success: false,
                     deadlineUtc: deadlineUtc,
-                    exception: ex,
-                    status: null,
-                    grpcStatusDetailsHeader: null);
+                    exception: null,
+                    status: errorStatus,
+                    grpcStatusDetailsHeader: errorGrpcStatusDetailsHeader);
             }
 
             var trailingHeaders = httpResponse.TrailingHeaders();
