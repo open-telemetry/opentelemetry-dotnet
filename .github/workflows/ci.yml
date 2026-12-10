@@ -38,18 +38,18 @@ jobs:
       changes: ${{ steps.changes.outputs.changes }}
     steps:
     - name: Checkout code
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      uses: actions/checkout@v7.0.1
       with:
         filter: 'tree:0'
         persist-credentials: false
         show-progress: false
     - name: Filter paths
-      uses: AurorNZ/paths-filter@ead37777b84ca4c3301a92f453c4040b85287e76 # v5.1.0
+      uses: AurorNZ/paths-filter@v5.1.0
       id: changes
       with:
         filters: |
           md: ['**.md']
-          build: ['build/**', '.github/**/*.yml', '**/*.targets', '**/*.props', 'global.json', 'NuGet.config']
+          build: ['build/**', '.github/**/*.yml', '**/*.targets', '**/*.props', 'global.json', 'NuGet.config', '.github/workflows/actions.lock']
           github: ['.github/**/*']
           pwsh: [ '**.ps1', '**.psm1', '**.psd1' ]
           shared: ['src/Shared/**']
@@ -180,7 +180,7 @@ jobs:
       FRAMEWORK_VERSION: ${{ matrix.version }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           filter: 'tree:0'
           persist-credentials: false
@@ -255,7 +255,7 @@ jobs:
         version: [ net10.0, net11.0 ]
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           filter: 'tree:0'
           persist-credentials: false
@@ -285,13 +285,13 @@ jobs:
     timeout-minutes: 20
     steps:
     - name: Checkout code
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      uses: actions/checkout@v7.0.1
       with:
         fetch-depth: 0
         persist-credentials: false
         show-progress: false
     - name: Setup .NET
-      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      uses: actions/setup-dotnet@v6.1.0
     - name: Run benchmarks
       shell: pwsh
       run: |
@@ -367,7 +367,7 @@ jobs:
       concurrency-tests
       ]
     if: always()
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
     steps:
     - name: Report CI status
       shell: bash

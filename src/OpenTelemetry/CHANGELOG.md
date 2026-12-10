@@ -6,6 +6,15 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+* Fixed `BatchActivityExportProcessor` and `SimpleActivityExportProcessor`
+  counting non-sampled (`RECORD_ONLY`) spans in the experimental
+  `otel.sdk.processor.span.processed` metric.
+  ([#8206](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8206))
+
+## 1.22.0-rc.1
+
+Released 2026-Dec-02
+
 * Self-diagnostics log entries now indent every line after the first and write
   control characters as `\uXXXX` escapes, so that text in a message can no
   longer start a line that reads as a separate entry.
@@ -22,6 +31,24 @@ Notes](../../RELEASENOTES.md).
 * The self-diagnostics `OTEL_DIAGNOSTICS.json` file being temporarily locked by
   another process is no longer treated as the file having been removed.
   ([#8158](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8158))
+
+* Added `Sdk.DefaultTextMapPropagator` to expose the SDK's default
+  `TextMapPropagator`.
+  ([#8129](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8129))
+
+* Improved metric recording resilience to hash collisions between tag values.
+  ([#8167](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8167))
+
+* Fixed the self-diagnostics file sink dropping entries for 30 seconds when
+  the name of its next log file was already in use. It now opens a file with a
+  different name immediately.
+  ([#8159](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8159))
+
+* Fixed the self-diagnostics file sink counting files it did not create
+  towards `MaxRetainedFiles` when their names matched its log file names.
+  Log files written while `MaxRetainedFiles` was `0` (unlimited) are no longer
+  pruned if a positive limit is configured later.
+  ([#8159](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8159))
 
 ## 1.21.0
 

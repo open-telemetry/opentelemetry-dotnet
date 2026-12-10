@@ -20,11 +20,11 @@ jobs:
       issues: write # To add labels to the issue
     if: github.event.repository.fork == false && github.event_name == 'issues' && !github.event.issue.pull_request
 
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           filter: 'tree:0'
           persist-credentials: false
@@ -50,11 +50,11 @@ jobs:
       pull-requests: write # To add labels to the PR
     if: github.event.repository.fork == false && github.event_name == 'pull_request_target'
 
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           filter: 'tree:0'
           persist-credentials: false

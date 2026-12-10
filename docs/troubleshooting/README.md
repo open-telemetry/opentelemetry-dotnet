@@ -71,7 +71,7 @@ own. The directory is created if it does not exist. The process must have
 permission to create and write files there.
 
 On Linux and macOS the SDK creates the directory and the log files owner-only
-(`0700` and `0600`) on .NET 8+, because the preamble and the logged events can
+(`0700` and `0600`) on .NET 10+, because the preamble and the logged events can
 contain sensitive details. Another account that needs to read the files, such as
 a log shipper, must be granted access explicitly. Directories that already
 exist keep their permissions.
@@ -557,8 +557,15 @@ otel-dotnet-{pid}-{processName}-{processStartTime:yyyyMMdd-HHmmss.fffffff}-{inde
 The index increases monotonically for the lifetime of the process. When the
 current file reaches `FileSizeLimitKilobytes` it is closed and index `+ 1` is
 opened with its own preamble; nothing is ever truncated or overwritten in place.
+If the next name is already in use by something else, that entry is left
+untouched and the file is opened immediately with a unique identifier added
+before the index instead, for example
+`otel-dotnet-{pid}-{processName}-{processStartTime}-{unique}-{index}.log`.
 When `MaxRetainedFiles` is positive, opening a new file after that limit is
-reached deletes the oldest. Setting `FileSizeLimitKilobytes` to `0` produces a
+reached deletes the oldest. Only files that the process created while
+`MaxRetainedFiles` was positive are deleted: files written while it was `0`
+(unlimited), and any other files in the directory, are not pruned if a positive
+limit is configured later. Setting `FileSizeLimitKilobytes` to `0` produces a
 single unbounded file.
 
 > [!NOTE]

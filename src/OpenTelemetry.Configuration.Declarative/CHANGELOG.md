@@ -85,6 +85,12 @@ Notes](../../RELEASENOTES.md).
   `parent_based`, nested to any depth.
   ([#8117](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8117))
 
+* Limits configuration files to 1 MiB and the processed document to 5,000 YAML
+  nodes, counting each alias's expanded nodes. Rejects collection-valued mapping
+  keys during parsing and expanded YAML tags longer than 1,024 characters.
+  Truncates diagnostic paths to 1,024 characters.
+  ([#8191](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8191))
+
 * Strict mode now also masks the `OpenTelemetry:Exporters:Console` configuration
   section, which the Console exporter binds into its options. Other keys under
   `OpenTelemetry` remain visible.

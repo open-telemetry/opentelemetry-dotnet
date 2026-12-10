@@ -7,6 +7,23 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+* The experimental disk retry feature now rechecks directory permissions before
+  reading, leasing, writing or removing stored requests on .NET 10 and later
+  on non-Windows platforms. Leasing or claiming a file checks for an existing
+  destination before renaming and skips the copy fallback on permission errors.
+  ([#8214](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8214))
+
+* On Linux, the experimental disk retry feature now verifies directory
+  ownership on .NET 10 and later when a user namespace can report the same user
+  ID for different owners. The check sets the directory's last access time to
+  its existing value. If that fails, including on a read-only file system, the
+  directory is rejected.
+  ([#8214](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8214))
+
+## 1.22.0-rc.1
+
+Released 2026-Dec-02
+
 * **Breaking:** `HttpClient` instances created by the exporter directly no
   longer automatically store cookies set by responses from the endpoint or
   send them with later export requests, except in browser environments where
@@ -36,6 +53,43 @@ Notes](../../RELEASENOTES.md).
   could not be read, and any that follows it in the same scope or attribute
   list, is now left out of that log record, and is counted as dropped.
   ([#8143](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8143))
+
+* Fixed the experimental disk retry feature resending stored requests without
+  suppressing instrumentation, so that the exporter's own requests could be
+  traced and exported by the application's exporters.
+  ([#8164](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8164))
+
+* Fixed `OtlpMetricExporter` dropping every collection once the metrics did not
+  fit in a single request of `OtlpExporterOptions.MaxRequestSizeBytes`, which
+  with cumulative temporality stopped the export of all metrics until the
+  process was restarted. Such a batch is now sent as several requests, each cut
+  at the end of a metric point, and only a metric point which does not fit in a
+  request on its own is dropped.
+  ([#8132](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8132))
+
+* Fixed the experimental disk retry feature creating the retry directory and
+  its `traces`, `metrics` and `logs` subdirectories with the default
+  permissions instead of being accessible to the current user only when
+  running on .NET on non-Windows platforms. This could also cause creating the
+  exporter to fail when the umask of the process left them writable by other
+  users. Directories that already exist are not changed, so those created by
+  earlier versions need their permissions restricted manually.
+  ([#8162](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8162))
+
+* Fixed the experimental disk retry feature creating the directories in the
+  path of the retry directory before checking the directory they are created in
+  when running on .NET on non-Windows platforms. They are now created one at a
+  time, once the directory above has passed the checks.
+  ([#8162](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8162))
+
+* **Breaking:** When running on .NET on non-Windows platforms, a directory in
+  the path of the experimental disk retry directory which is writable by its
+  group or by other users is no longer accepted even if it has the sticky bit
+  set (such as `/tmp`), and a directory or symbolic link whose owner cannot be
+  determined is no longer accepted. Use a directory which only the
+  application's user can write to, or disable the checks by setting
+  `OTEL_DOTNET_EXPERIMENTAL_OTLP_DISK_RETRY_CHECK_PERMISSIONS` to `false`.
+  ([#8160](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8160))
 
 ## 1.21.0
 
