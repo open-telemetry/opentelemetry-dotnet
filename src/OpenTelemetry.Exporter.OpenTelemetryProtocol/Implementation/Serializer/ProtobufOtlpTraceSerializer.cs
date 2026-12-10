@@ -409,7 +409,7 @@ internal static class ProtobufOtlpTraceSerializer
         var maxEventCountLimit = sdkLimitOptions.SpanEventCountLimit ?? int.MaxValue;
         var eventCount = 0;
         var droppedEventCount = 0;
-        foreach (ref readonly var evnt in activity.EnumerateEvents())
+        foreach (ref readonly var activityEvent in activity.EnumerateEvents())
         {
             if (eventCount < maxEventCountLimit)
             {
@@ -417,9 +417,9 @@ internal static class ProtobufOtlpTraceSerializer
                 var spanEventsLengthPosition = writePosition;
                 writePosition += ProtobufSerializer.ReserveSizeForShortLength;
 
-                writePosition = ProtobufSerializer.WriteStringWithTag(buffer, writePosition, ProtobufOtlpTraceFieldNumberConstants.Event_Name, evnt.Name);
-                writePosition = ProtobufSerializer.WriteFixed64WithTag(buffer, writePosition, ProtobufOtlpTraceFieldNumberConstants.Event_Time_Unix_Nano, (ulong)evnt.Timestamp.ToUnixTimeNanoseconds());
-                writePosition = WriteEventAttributes(ref buffer, writePosition, sdkLimitOptions, evnt, ref dirtyLength);
+                writePosition = ProtobufSerializer.WriteStringWithTag(buffer, writePosition, ProtobufOtlpTraceFieldNumberConstants.Event_Name, activityEvent.Name);
+                writePosition = ProtobufSerializer.WriteFixed64WithTag(buffer, writePosition, ProtobufOtlpTraceFieldNumberConstants.Event_Time_Unix_Nano, (ulong)activityEvent.Timestamp.ToUnixTimeNanoseconds());
+                writePosition = WriteEventAttributes(ref buffer, writePosition, sdkLimitOptions, activityEvent, ref dirtyLength);
 
                 writePosition = ProtobufSerializer.WriteShortReservedLength(buffer, spanEventsLengthPosition, writePosition);
                 eventCount++;
@@ -439,7 +439,7 @@ internal static class ProtobufOtlpTraceSerializer
         return writePosition;
     }
 
-    internal static int WriteEventAttributes(ref byte[] buffer, int writePosition, SdkLimitOptions sdkLimitOptions, ActivityEvent evnt, ref int dirtyLength)
+    internal static int WriteEventAttributes(ref byte[] buffer, int writePosition, SdkLimitOptions sdkLimitOptions, ActivityEvent activityEvent, ref int dirtyLength)
     {
         var maxAttributeCount = sdkLimitOptions.SpanEventAttributeCountLimit ?? int.MaxValue;
         var maxAttributeValueLength = sdkLimitOptions.SpanAttributeValueLengthLimit ?? int.MaxValue;
@@ -453,7 +453,7 @@ internal static class ProtobufOtlpTraceSerializer
             DroppedTagCount = 0,
         };
 
-        foreach (ref readonly var tag in evnt.EnumerateTagObjects())
+        foreach (ref readonly var tag in activityEvent.EnumerateTagObjects())
         {
             if (otlpTagWriterState.TagCount < maxAttributeCount)
             {
