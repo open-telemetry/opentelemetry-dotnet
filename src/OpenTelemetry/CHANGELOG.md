@@ -39,6 +39,8 @@ Released 2026-Dec-02
 * Improved metric recording resilience to hash collisions between tag values.
   ([#8167](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8167))
 
+* Release tag references when inactive delta metric points are reclaimed.
+* 
 * Fixed the self-diagnostics file sink dropping entries for 30 seconds when
   the name of its next log file was already in use. It now opens a file with a
   different name immediately.
