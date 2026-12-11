@@ -70,7 +70,7 @@ internal sealed class DeclarativeConfigurationParser(YamlParseContext context)
         var resolved = context.ResolveScalar(scalar);
         return resolved.Kind switch
         {
-            YamlScalarKind.Null => ModelProperty<SeverityNumber>.Null,
+            YamlScalarKind.Null => ModelProperty<SeverityNumber>.PresentNull,
             YamlScalarKind.String => ModelProperty<SeverityNumber>.Create(SeverityNumberParser.Parse(YamlKeys.LogLevel, resolved.Value, valueNode.Start)),
             _ => throw SeverityNumberParser.CreateTypeMismatch(YamlKeys.LogLevel, resolved.Kind.GetYamlKindName(), valueNode.Start),
         };
@@ -130,7 +130,7 @@ internal sealed class DeclarativeConfigurationParser(YamlParseContext context)
             var nameProperty = this.reader.ReadString(attributeNode, YamlKeys.Name);
             if (!nameProperty.TryGetValue(out var name))
             {
-                var reason = nameProperty.IsNull
+                var reason = nameProperty.IsPresentNull
                     ? $"has a null '{YamlKeys.Name}' field"
                     : $"is missing the required '{YamlKeys.Name}' field";
                 throw CreateInvalidResourceAttributeException($"resource.attributes[{i}] {reason}.");
@@ -158,7 +158,7 @@ internal sealed class DeclarativeConfigurationParser(YamlParseContext context)
             return ResourceAttributeType.String;
         }
 
-        if (property.IsNull)
+        if (property.IsPresentNull)
         {
             throw CreateInvalidResourceAttributeException(
                 $"A resource.attributes entry for '{entryName}' has a null 'type' field.");
