@@ -48,31 +48,16 @@ internal static class OtlpRetry
 
     private static readonly TimeSpan MinThrottleDelay = TimeSpan.FromMilliseconds(MinThrottleDelayMilliseconds);
 
-    public static bool TryGetHttpRetryResult(ExportClientHttpResponse response, int retryDelayInMilliSeconds, out RetryResult retryResult)
+    public static bool TryGetHttpRetryResult(ExportClientHttpResponse response, int retryDelayMilliseconds, out RetryResult retryResult)
     {
-        if (response.StatusCode is { } statusCode)
+        retryResult = default;
+        if (IsDeadlineExceeded(response.DeadlineUtc) || !IsRetryable(response))
         {
-            return TryGetRetryResult(statusCode, IsHttpStatusCodeRetryable, response.DeadlineUtc, response.Headers, TryGetHttpRetryDelay, retryDelayInMilliSeconds, out retryResult);
+            return false;
         }
-        else
-        {
-            if (!IsHttpRequestExceptionRetryable(response.Exception))
-            {
-                retryResult = default;
-                return false;
-            }
 
-            // No HTTP status code means the request failed without a response
-            // (e.g. a timeout or network failure). Honor the deadline so that
-            // total batch export time does not exceed the configured timeout.
-            if (IsDeadlineExceeded(response.DeadlineUtc))
-            {
-                retryResult = default;
-                return false;
-            }
-
-            return TryCreateRetryResult(response.DeadlineUtc, throttleDelay: null, retryDelayInMilliSeconds, out retryResult);
-        }
+        var throttleDelay = ClampThrottleDelay(TryGetHttpRetryDelay(response.Headers));
+        return TryCreateRetryResult(response.DeadlineUtc, throttleDelay, retryDelayMilliseconds, out retryResult);
     }
 
     /// <summary>
@@ -103,15 +88,9 @@ internal static class OtlpRetry
     /// <see langword="true"/> if the failure is retryable; otherwise, <see langword="false"/>.
     /// </returns>
     public static bool IsRetryable(ExportClientHttpResponse response)
-    {
-        if (response.StatusCode is { } statusCode)
-        {
-            var throttleDelay = TryGetHttpRetryDelay(statusCode, response.Headers);
-            return IsHttpStatusCodeRetryable(statusCode, throttleDelay.HasValue);
-        }
-
-        return IsHttpRequestExceptionRetryable(response.Exception);
-    }
+        => response.StatusCode is { } statusCode
+            ? IsHttpStatusCodeRetryable(statusCode)
+            : IsHttpRequestExceptionRetryable(response.Exception);
 
     public static bool TryGetGrpcRetryResult(ExportClientGrpcResponse response, int retryDelayMilliseconds, out RetryResult retryResult)
     {
@@ -136,38 +115,6 @@ internal static class OtlpRetry
         }
 
         return false;
-    }
-
-    private static bool TryGetRetryResult<TStatusCode, TCarrier>(TStatusCode statusCode, Func<TStatusCode, bool, bool> isRetryable, DateTime? deadline, TCarrier carrier, Func<TStatusCode, TCarrier, TimeSpan?> throttleGetter, int nextRetryDelayMilliseconds, out RetryResult retryResult)
-    {
-        retryResult = default;
-
-        // TODO: Consider introducing a fixed max number of retries (e.g. max 5 retries).
-        // The spec does not specify a max number of retries, but it may be bad to not cap the number of attempts.
-        // Without a max number of retry attempts, retries would continue until the deadline.
-        // Maybe this is ok? However, it may lead to an unexpected behavioral change. For example:
-        //    1) When using a batch processor, a longer delay due to repeated
-        //       retries up to the deadline may lead to a higher chance that the queue will be exhausted.
-        //    2) When using the simple processor, a longer delay due to repeated
-        //       retries up to the deadline will lead to a prolonged blocking call.
-        // if (attemptCount >= MaxAttempts)
-        // {
-        //     return false
-        // }
-
-        if (IsDeadlineExceeded(deadline))
-        {
-            return false;
-        }
-
-        var throttleDelay = ClampThrottleDelay(throttleGetter(statusCode, carrier));
-        var retryable = isRetryable(statusCode, throttleDelay.HasValue);
-        if (!retryable)
-        {
-            return false;
-        }
-
-        return TryCreateRetryResult(deadline, throttleDelay, nextRetryDelayMilliseconds, out retryResult);
     }
 
     private static bool TryCreateRetryResult(DateTime? deadline, TimeSpan? throttleDelay, int nextRetryDelayMilliseconds, out RetryResult retryResult)
@@ -240,15 +187,9 @@ internal static class OtlpRetry
             : Convert.ToInt32(nextMilliseconds);
     }
 
-    private static TimeSpan? TryGetHttpRetryDelay(HttpStatusCode statusCode, HttpResponseHeaders? responseHeaders)
+    private static TimeSpan? TryGetHttpRetryDelay(HttpResponseHeaders? responseHeaders)
     {
-#if NETSTANDARD2_1_OR_GREATER || NET
-        var isRetryable = statusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable;
-#else
-        var isRetryable = statusCode is (HttpStatusCode)429 or HttpStatusCode.ServiceUnavailable;
-#endif
-
-        if (!isRetryable || responseHeaders?.RetryAfter is not { } retryAfter)
+        if (responseHeaders?.RetryAfter is not { } retryAfter)
         {
             return null;
         }
@@ -282,9 +223,10 @@ internal static class OtlpRetry
     };
 
 #pragma warning disable IDE0072 // Add missing cases
-    private static bool IsHttpStatusCodeRetryable(HttpStatusCode statusCode, bool hasRetryDelay) => statusCode switch
+    private static bool IsHttpStatusCodeRetryable(HttpStatusCode statusCode) => statusCode switch
 #pragma warning restore IDE0072 // Add missing cases
     {
+        HttpStatusCode.RequestTimeout => true,
 #if NETSTANDARD2_1_OR_GREATER || NET
         HttpStatusCode.TooManyRequests => true,
 #else
@@ -312,7 +254,7 @@ internal static class OtlpRetry
 
         if (httpRequestException.StatusCode is { } statusCode)
         {
-            return IsHttpStatusCodeRetryable(statusCode, false);
+            return IsHttpStatusCodeRetryable(statusCode);
         }
 
         var httpRequestError = httpRequestException.HttpRequestError;

@@ -16,45 +16,52 @@ using OpenTelemetry.Tests;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Transmission.Tests;
 
+[Collection(EventSourceCollectionDefinition.Name)]
 public class OtlpExporterRetryTransmissionHandlerTests
 {
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void TrySubmitRequest_StalledRetry_IsCanceledAtExportDeadline(bool useGrpc)
+    public Task TrySubmitRequest_StalledRetry_IsCanceledAtExportDeadline(bool useGrpc)
     {
-        using var listener = new TestEventListener(OpenTelemetryProtocolExporterEventSource.Log);
-        using var httpHandler = new RetriedRequestHttpMessageHandler(useGrpc, stallRetry: true);
-        using var httpClient = new HttpClient(httpHandler, disposeHandler: false)
+        // The synchronous export waits for a cancellation timer. Keep that wait
+        // off the thread pool so the timer can run on .NET Framework.
+        return Task.Factory.StartNew(
+            RunTest,
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        void RunTest()
         {
-            // Each request may take much longer than the total export budget.
-            Timeout = TimeSpan.FromSeconds(30),
-        };
-        var exportClient = CreateExportClient(useGrpc, httpClient);
+            using var listener = new TestEventListener(OpenTelemetryProtocolExporterEventSource.Log);
+            using var httpHandler = new RetriedRequestHttpMessageHandler(useGrpc, stallRetry: true);
 
-        using var transmissionHandler = new OtlpExporterRetryTransmissionHandler(exportClient, timeoutMilliseconds: 5_000);
+            // Only the export deadline can cancel the retry.
+            using var httpClient = new HttpClient(httpHandler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+            var exportClient = CreateExportClient(useGrpc, httpClient);
 
-        var result = transmissionHandler.TrySubmitRequest([0, 0, 0, 0, 0], 5);
+            using var transmissionHandler = new OtlpExporterRetryTransmissionHandler(exportClient, timeoutMilliseconds: 5_000);
 
-        Assert.False(result);
-        Assert.Equal(2, httpHandler.SendCount);
+            var result = transmissionHandler.TrySubmitRequest([0, 0, 0, 0, 0], 5);
 
-        // The stalled retry only waits a bounded time for cancellation, so this also asserts that
-        // the deadline canceled it. The elapsed time is not asserted, as the cancellation callback
-        // can run seconds late on a busy machine.
-        Assert.True(httpHandler.RetryCanceled, "The stalled retry must be canceled at the original export deadline.");
+            Assert.False(result);
+            Assert.Equal(2, httpHandler.SendCount);
+            Assert.True(httpHandler.RetryCanceled, "The stalled retry must be canceled by the export deadline.");
 
-        var timedOutEvent = Assert.Single(listener.Messages, e => e.EventName == "RequestTimedOut");
-        Assert.Equal(EventLevel.Warning, timedOutEvent.Level);
-        Assert.DoesNotContain(listener.Messages, e => e.EventId == 12);
+            var timedOutEvent = Assert.Single(listener.Messages, e => e.EventName == "RequestTimedOut");
+            Assert.Equal(EventLevel.Warning, timedOutEvent.Level);
+            Assert.DoesNotContain(listener.Messages, e => e.EventId == 12);
+        }
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void TrySubmitRequest_RetryCompletesBeforeDeadline_Succeeds(bool useGrpc)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TrySubmitRequest_RetryCompletesBeforeDeadline_Succeeds(bool useGrpc, bool useTrailersOnly)
     {
-        using var httpHandler = new RetriedRequestHttpMessageHandler(useGrpc, stallRetry: false);
+        using var httpHandler = new RetriedRequestHttpMessageHandler(useGrpc, stallRetry: false, useTrailersOnly);
         using var httpClient = new HttpClient(httpHandler, disposeHandler: false);
         var exportClient = CreateExportClient(useGrpc, httpClient);
         using var transmissionHandler = new OtlpExporterRetryTransmissionHandler(exportClient, timeoutMilliseconds: 10_000);
@@ -236,7 +243,7 @@ public class OtlpExporterRetryTransmissionHandlerTests
         return [.. encoded];
     }
 
-    private sealed class RetriedRequestHttpMessageHandler(bool useGrpc, bool stallRetry) : HttpMessageHandler
+    private sealed class RetriedRequestHttpMessageHandler(bool useGrpc, bool stallRetry, bool useTrailersOnly = false) : HttpMessageHandler
     {
         public int SendCount { get; private set; }
 
@@ -256,8 +263,8 @@ public class OtlpExporterRetryTransmissionHandlerTests
 
             if (this.SendCount > 1 && stallRetry)
             {
-                // Bound the wait so the unpatched implementation fails instead of hanging.
-                this.RetryCanceled = cancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(10));
+                // Give a busy runner time to dispatch cancellation and keep the test bounded.
+                this.RetryCanceled = cancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(30));
                 cancellationToken.ThrowIfCancellationRequested();
                 return new HttpResponseMessage(HttpStatusCode.BadRequest);
             }
@@ -271,10 +278,13 @@ public class OtlpExporterRetryTransmissionHandlerTests
             {
                 response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/grpc");
 #if NETFRAMEWORK
-                response.EnsureTrailingHeaders();
+                if (!useTrailersOnly)
+                {
+                    response.EnsureTrailingHeaders();
+                }
 #endif
-                var trailingHeaders = response.TrailingHeaders();
-                trailingHeaders.Add("grpc-status", this.SendCount == 1 ? "8" : "0");
+                var statusHeaders = useTrailersOnly ? response.Headers : response.TrailingHeaders();
+                statusHeaders.Add("grpc-status", this.SendCount == 1 ? "8" : "0");
                 if (this.SendCount == 1)
                 {
                     var status = new Google.Rpc.Status
@@ -282,7 +292,7 @@ public class OtlpExporterRetryTransmissionHandlerTests
                         Code = 8,
                         Details = { Any.Pack(new Google.Rpc.RetryInfo { RetryDelay = new Duration { Seconds = 1 } }) },
                     };
-                    trailingHeaders.Add(OtlpGrpcExportClient.GrpcStatusDetailsHeader, Convert.ToBase64String(status.ToByteArray()));
+                    statusHeaders.Add(OtlpGrpcExportClient.GrpcStatusDetailsHeader, Convert.ToBase64String(status.ToByteArray()));
                 }
             }
             else if (this.SendCount == 1)
