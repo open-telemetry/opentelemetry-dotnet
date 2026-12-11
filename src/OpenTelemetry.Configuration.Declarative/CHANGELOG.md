@@ -90,3 +90,14 @@ Notes](../../RELEASENOTES.md).
   keys during parsing and expanded YAML tags longer than 1,024 characters.
   Truncates diagnostic paths to 1,024 characters.
   ([#8191](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8191))
+
+* Adds the `dotnet/development.self_diagnostics` section, which turns on the
+  SDK's self-diagnostics outputs (standard output, standard error and rolling
+  log files) and sets the log file size limit, retention and environment
+  snapshot. The
+  `OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS`,
+  `OTEL_DOTNET_SELF_DIAGNOSTICS_LOG_DIRECTORY` and
+  `OTEL_DOTNET_SELF_DIAGNOSTICS_ENV_VARS` environment variables and the
+  `OpenTelemetry:SelfDiagnostics` configuration section from earlier sources
+  are ignored when a configuration file is used.
+  ([#TODO](https://github.com/open-telemetry/opentelemetry-dotnet/pull/TODO))

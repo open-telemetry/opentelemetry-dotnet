@@ -189,7 +189,8 @@ internal static class StrictModeDiagnosticsAnalyzer
             && provider.TryGet(key, out var providerValue)
             && string.Equals(providerValue, importedValue, StringComparison.Ordinal);
 
-    // Returns the first-segment keys in scope for strict mode that the provider sets.
+    // Returns the in-scope keys the provider sets: first-segment OTEL_* keys, and every populated
+    // key within the self-diagnostics section by its full path.
     private static IEnumerable<string> GetInScopeKeys(
         IConfigurationProvider provider,
         bool includeEmptyValues = false)
@@ -201,13 +202,39 @@ internal static class StrictModeDiagnosticsAnalyzer
                 continue;
             }
 
-            if ((provider.TryGet(segment, out var value) && (includeEmptyValues || !string.IsNullOrEmpty(value)))
-                || provider.GetChildKeys([], segment).Any())
+            if (HasValue(provider, segment, includeEmptyValues) || provider.GetChildKeys([], segment).Any())
             {
                 yield return segment;
             }
         }
+
+        foreach (var key in GetPopulatedKeys(provider, StrictModeKeyScope.SelfDiagnosticsSectionPath, includeEmptyValues))
+        {
+            yield return key;
+        }
     }
+
+    private static IEnumerable<string> GetPopulatedKeys(
+        IConfigurationProvider provider,
+        string path,
+        bool includeEmptyValues)
+    {
+        if (HasValue(provider, path, includeEmptyValues))
+        {
+            yield return path;
+        }
+
+        foreach (var child in provider.GetChildKeys([], path).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (var key in GetPopulatedKeys(provider, ConfigurationPath.Combine(path, child), includeEmptyValues))
+            {
+                yield return key;
+            }
+        }
+    }
+
+    private static bool HasValue(IConfigurationProvider provider, string key, bool includeEmptyValues) =>
+        provider.TryGet(key, out var value) && (includeEmptyValues || !string.IsNullOrEmpty(value));
 
     /// <summary>
     /// Determines whether an earlier provider is overridden by the declarative route for a key. That

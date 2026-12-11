@@ -47,6 +47,14 @@ internal static class YamlKeys
     internal const string LocalParentSampled = "local_parent_sampled";
     internal const string LocalParentNotSampled = "local_parent_not_sampled";
     internal const string Ratio = "ratio";
+    internal const string SelfDiagnostics = "self_diagnostics";
+    internal const string Stdout = "stdout";
+    internal const string Stderr = "stderr";
+    internal const string File = "file";
+    internal const string Directory = "directory";
+    internal const string SizeLimitKilobytes = "size_limit_kilobytes";
+    internal const string MaxRetainedFiles = "max_retained_files";
+    internal const string EnvironmentVariables = "environment_variables";
 
     /// <summary>
     /// Key names the schema marks as under development (with the <c>/development</c> suffix).
@@ -55,6 +63,7 @@ internal static class YamlKeys
     /// </summary>
     internal static class Development
     {
+        internal const string DotNet = "dotnet/development";
         internal const string Instrumentation = "instrumentation/development";
         internal const string TracerConfigurator = "tracer_configurator/development";
     }

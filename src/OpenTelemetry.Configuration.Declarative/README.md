@@ -165,6 +165,7 @@ application.
 | --- | --- |
 | `disabled` | Disables the OpenTelemetry SDK when `true` |
 | `log_level` | Sets the minimum level of the SDK's self-diagnostics (see [`log_level`](#log_level)) |
+| `dotnet/development.self_diagnostics` | Turns on the SDK's self-diagnostics outputs (see [`dotnet/development.self_diagnostics`](#dotnetdevelopmentself_diagnostics)) |
 | `resource.attributes` | Adds typed resource attributes to all signals |
 | `resource.attributes_list` | Adds resource attributes from a `key=value` list |
 | `resource.schema_url` | Sets a resource schema URL, subject to merge rules below |
@@ -212,28 +213,79 @@ building the tracer provider rather than ignoring the settings. See
 Only the outermost unsupported property is reported, without its nested
 properties. Non-empty lists are reported per item.
 
+`instrumentation/development` and `distribution` are retained for consumers
+through `DeclarativeConfigurationDocument.Properties`. The SDK does not
+interpret these sections, and they do not generate unsupported-setting
+diagnostics.
+
 ### `log_level`
 
 `log_level` sets the minimum level of the SDK's self-diagnostics. It does not
-enable output; configure an output separately, for example with
-`OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS`.
+enable output; turn an output on with
+[`dotnet/development.self_diagnostics`](#dotnetdevelopmentself_diagnostics).
 
 Accepted values are lowercase `trace`, `debug`, `info`, `warn`, `error` and
 `fatal`, optionally suffixed with `2`, `3` or `4`. Suffixed values map to the
 same .NET log level as their base value; `fatal` maps to `Critical`. Other
 values, including `none`, are rejected.
 
-Other schema-defined SDK settings (e.g. `tracer_provider`, `propagator`) are
-retained but not applied. Unsupported stable settings are logged as errors and
-experimental settings as warnings when the document is loaded. Only the
-outermost unsupported property is reported, without its nested properties.
-Non-empty sequences are reported per item. Loading still succeeds, although
-structurally invalid content can fail configuration loading.
+When omitted or `null`, the default is `Warning`. Environment variables and
+earlier configuration are ignored (see [Strict mode](#strict-mode)); code that
+configures `SelfDiagnosticsOptions` takes precedence over the document.
 
-`instrumentation/development` and `distribution` are retained for consumers
-through `DeclarativeConfigurationDocument.Properties`. The SDK does not
-interpret these sections, and they do not generate unsupported-setting
-diagnostics.
+### `dotnet/development.self_diagnostics`
+
+This .NET-specific extension enables and configures self-diagnostics outputs.
+It is not part of the OpenTelemetry configuration schema, and its shape may
+change.
+
+```yaml
+file_format: "1.0"
+log_level: info
+
+dotnet/development:
+  self_diagnostics:
+    stdout: true
+    stderr: true
+    file:
+      directory: /var/log/otel
+      size_limit_kilobytes: 10240
+      max_retained_files: 10
+      environment_variables: known_safe_values
+```
+
+| YAML field | Effect | Default |
+| --- | --- | --- |
+| `stdout` | Enables standard output | `false` |
+| `stderr` | Enables standard error | `false` |
+| `file` | Enables file output when present, even with no value; omit to leave it off | Off |
+| `file.directory` | Log directory; relative paths use the process's working directory | The platform's default directory |
+| `file.size_limit_kilobytes` | File size limit; `0` disables size-based rollover | `10240` |
+| `file.max_retained_files` | Retained files per process run; `0` keeps every file | `10` |
+| `file.environment_variables` | Environment snapshot mode: `none`, `names`, `known_safe_values` or `all_values` | `known_safe_values` |
+
+When both `stdout` and `stderr` are `true`, `Error` and `Critical` entries go to
+standard error and the rest to standard output.
+
+- Omitted or `null` settings use the defaults above. An empty `directory` is
+  invalid; quote paths that could be interpreted as numbers.
+- Invalid values or unknown keys inside `self_diagnostics` or `file` stop
+  document loading with the path, line and column. Unknown keys beside
+  `self_diagnostics` are retained with a warning.
+- Application code that configures `SelfDiagnosticsOptions` takes precedence
+  regardless of registration order. Earlier configuration and self-diagnostics
+  environment variables are ignored even when this section is absent; see
+  [Strict mode](#strict-mode).
+- Outputs are process-wide and start when the first tracer, meter or logger
+  provider is built. With `disabled: true`, the document enables no output.
+
+See the [self-diagnostics guide](../../docs/troubleshooting/README.md#self-diagnostics)
+for output formats, default directories, retention and legacy configuration.
+
+> [!WARNING]
+> `all_values` writes the value of every `OTEL_*` environment variable to the
+> log file, including credentials such as OTLP headers. Treat such a file as
+> sensitive.
 
 ## Tracing from the document
 
@@ -466,8 +518,14 @@ file_format: "1.1"
 disabled: ${OTEL_SDK_DISABLED:-false}
 ```
 
-`OTEL_DOTNET_*` settings and configuration applied directly in code are not
-affected by strict mode.
+Configuration applied directly in code is not affected by strict mode.
+`OTEL_DOTNET_*` settings are not affected either, except for
+`OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS`,
+`OTEL_DOTNET_SELF_DIAGNOSTICS_LOG_DIRECTORY` and
+`OTEL_DOTNET_SELF_DIAGNOSTICS_ENV_VARS`. Configure these outputs through
+[`dotnet/development.self_diagnostics`](#dotnetdevelopmentself_diagnostics). The
+`OpenTelemetry:SelfDiagnostics` configuration section from earlier sources, such
+as `appsettings.json`, is ignored as well.
 
 To keep other common settings, reference them in the same way:
 
@@ -530,7 +588,8 @@ Points to be aware of:
   entries, required processor/exporter settings, batch values and
   source-selection settings; not every value in the document is validated.
 - Property names are validated against the schema, but value types, ranges and
-  required properties are not, apart from `log_level`.
+  required properties are not, apart from `log_level` and
+  `dotnet/development.self_diagnostics`.
 - Some components read environment variables directly and are not covered by
   strict mode: including options created with a public
   parameterless constructor in application code (for example

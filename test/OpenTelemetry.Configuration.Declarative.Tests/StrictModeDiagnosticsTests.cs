@@ -794,6 +794,117 @@ public sealed class StrictModeDiagnosticsTests
         Assert.All(messages, m => Assert.DoesNotMatch(@"\{(?!\d+\})|(?<!\{\d+)\}", m));
     }
 
+    [Fact]
+    public void EarlierSelfDiagnosticsVariables_AreReported()
+    {
+        using var yamlFile = DeclarativeYamlTestFile.CreateDeclarativeYaml(disabled: false);
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS"] = "stdout",
+                ["OTEL_DOTNET_SELF_DIAGNOSTICS_LOG_DIRECTORY"] = "/from/variable",
+                ["OTEL_DOTNET_SELF_DIAGNOSTICS_ENV_VARS"] = "all",
+                ["OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY"] = "true",
+            })
+            .Build();
+
+        using var listener = CreateListener(EventLevel.Warning);
+
+        BuildAllSignals(config, yamlFile.Path);
+
+        var evt = Assert.Single(listener.Messages, e => e.EventId == SettingsIgnoredEventId);
+        Assert.Equal(
+            "OTEL_DOTNET_SELF_DIAGNOSTICS_ENV_VARS, OTEL_DOTNET_SELF_DIAGNOSTICS_LOG_DIRECTORY, OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS",
+            evt.Payload![1]);
+    }
+
+    [Fact]
+    public void SelfDiagnosticsDirectoryVariable_ReferencedThroughSubstitution_IsNotReported()
+    {
+        using var directoryScope = EnvironmentVariableScope.Create("OTEL_DOTNET_SELF_DIAGNOSTICS_LOG_DIRECTORY", "/from/variable");
+        using var yamlFile = DeclarativeYamlTestFile.CreateYamlFile("""
+            file_format: "1.0"
+            dotnet/development:
+              self_diagnostics:
+                file:
+                  directory: ${OTEL_DOTNET_SELF_DIAGNOSTICS_LOG_DIRECTORY}
+            """);
+
+        var config = new ConfigurationBuilder()
+            .Add(new TestEnvironmentVariablesSource(new Dictionary<string, string?>
+            {
+                ["OTEL_DOTNET_SELF_DIAGNOSTICS_LOG_DIRECTORY"] = "/from/variable",
+                ["OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS"] = "stdout",
+            }))
+            .Build();
+
+        using var listener = CreateListener(EventLevel.Warning);
+
+        BuildAllSignals(config, yamlFile.Path);
+
+        var evt = Assert.Single(listener.Messages, e => e.EventId == SettingsIgnoredEventId);
+        Assert.Equal("OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS", evt.Payload![1]);
+    }
+
+    [Fact]
+    public void EarlierSelfDiagnosticsSection_IsReportedByFullPathWithoutValues()
+    {
+        const string secret = "secret-directory";
+        using var yamlFile = DeclarativeYamlTestFile.CreateDeclarativeYaml(disabled: false);
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["OpenTelemetry:SelfDiagnostics:LogDirectory"] = secret,
+                ["OpenTelemetry:SelfDiagnostics:LogToStdout"] = "true",
+                ["OpenTelemetry:SelfDiagnostics:Nested:Key"] = "value",
+                ["OpenTelemetry:SelfDiagnostics:Empty"] = string.Empty,
+                ["OpenTelemetry:SelfDiagnosticsExtra:Key"] = "value",
+                ["OpenTelemetry:Otlp:Endpoint"] = "http://collector:4318",
+            })
+            .Build();
+
+        using var listener = CreateListener(EventLevel.Warning);
+
+        BuildAllSignals(config, yamlFile.Path);
+
+        var evt = Assert.Single(listener.Messages, e => e.EventId == SettingsIgnoredEventId);
+        Assert.Equal(
+            "OpenTelemetry:SelfDiagnostics:LogDirectory, OpenTelemetry:SelfDiagnostics:LogToStdout, OpenTelemetry:SelfDiagnostics:Nested:Key",
+            evt.Payload![1]);
+        Assert.DoesNotContain(
+            listener.Messages,
+            e => e.Payload!.Any(p => p is string s && s.Contains(secret, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void LaterSelfDiagnosticsSection_IsReportedAsUnmasked()
+    {
+        using var yamlFile = DeclarativeYamlTestFile.CreateDeclarativeYaml(disabled: false);
+
+        using var config = new ConfigurationManager();
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(config);
+        services.AddOpenTelemetry()
+            .UseDeclarativeConfiguration(yamlFile.Path)
+            .WithTracing();
+
+        config.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["OpenTelemetry:SelfDiagnostics:LogToStdout"] = "true",
+            ["OpenTelemetry:AppOwned:Key"] = "value",
+        });
+
+        using var listener = CreateListener(EventLevel.Warning);
+
+        using var serviceProvider = services.BuildServiceProvider();
+        _ = serviceProvider.GetRequiredService<TracerProvider>();
+
+        var laterSource = Assert.Single(listener.Messages, e => e.EventId == LaterSourceEventId);
+        Assert.Equal("OpenTelemetry:SelfDiagnostics:LogToStdout", laterSource.Payload![2]);
+    }
+
     private static void BuildAllSignals(IConfiguration configuration, string yamlPath)
     {
         var services = new ServiceCollection();

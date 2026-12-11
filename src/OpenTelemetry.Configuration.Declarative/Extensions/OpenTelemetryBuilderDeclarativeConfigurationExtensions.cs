@@ -272,12 +272,12 @@ public static class OpenTelemetryBuilderDeclarativeConfigurationExtensions
         services.ConfigureOpenTelemetryMeterProvider((sp, _) => sp.GetRequiredService<StrictModeDiagnostics>().ReportOnce(sp));
         services.ConfigureOpenTelemetryLoggerProvider((sp, _) => sp.GetRequiredService<StrictModeDiagnostics>().ReportOnce(sp));
 
-        // The document's log level goes in ahead of everything registered so far, so that
-        // configuration from code wins whatever the call order.
+        // Register the document's self-diagnostics settings first so that code-based
+        // configuration takes precedence regardless of call order.
         services.Insert(
             0,
             ServiceDescriptor.Singleton<IConfigureOptions<SelfDiagnosticsOptions>>(sp =>
-                new DocumentLogLevelConfigureOptions(sp.GetRequiredService<DeclarativeConfigurationDocumentAccessor>())));
+                new DocumentSelfDiagnosticsConfigureOptions(sp.GetRequiredService<DeclarativeConfigurationDocumentAccessor>())));
 
         services.ConfigureOpenTelemetryTracerProvider(b => b.ConfigureResource(AddDeclarativeResourceDetector));
         services.ConfigureOpenTelemetryMeterProvider(b => b.ConfigureResource(AddDeclarativeResourceDetector));
