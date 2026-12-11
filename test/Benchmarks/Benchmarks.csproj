@@ -17,7 +17,7 @@
     <!--
       System.Text.Json is an indirect reference through BenchmarkDotNet which flags
       the GitHub Security Advisories.
-      
+
       Remove this referenve if new versions of package is released.
     -->
     <PackageReference Include="System.Text.Json" VersionOverride="11.0.1" Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'" />

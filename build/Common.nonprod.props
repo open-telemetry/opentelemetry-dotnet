@@ -37,7 +37,7 @@
     <!--
       System.Text.Json is an indirect reference through Microsoft.Testing.Extensions.CodeCoverage and Coyote which flags
       the GitHub Security Advisories.
-      
+
       Remove this referenve or move to test\Directory.Build.targets if new versions of packages are released.
     -->
     <PackageReference Include="System.Text.Json" VersionOverride="11.0.1" Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'" />
