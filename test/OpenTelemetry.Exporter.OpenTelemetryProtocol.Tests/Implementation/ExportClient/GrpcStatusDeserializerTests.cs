@@ -1,13 +1,18 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Diagnostics.Tracing;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
+using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient.Grpc;
+using OpenTelemetry.Internal;
+using OpenTelemetry.Tests;
 using Type = System.Type;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Tests.Implementation.ExportClient;
 
+[Collection(EventSourceCollectionDefinition.Name)]
 public class GrpcStatusDeserializerTests
 {
     [Fact]
@@ -203,8 +208,21 @@ public class GrpcStatusDeserializerTests
     }
 
     [Fact]
-    public void TryGetGrpcRetryDelay_InvalidBase64Input_ReturnsNull()
-        => Assert.Null(GrpcStatusDeserializer.TryGetGrpcRetryDelay("invalid-base64"));
+    public void TryGetGrpcRetryDelay_InvalidBase64Input_ReturnsNullAndRedactsWarning()
+    {
+        using var listener = new TestEventListener(OpenTelemetryProtocolExporterEventSource.Log, EventLevel.Warning);
+
+        Assert.Null(GrpcStatusDeserializer.TryGetGrpcRetryDelay("invalid-base64"));
+
+        var warning = Assert.Single(
+            listener.CurrentMessages,
+            e => e.EventName == nameof(OpenTelemetryProtocolExporterEventSource.GrpcRetryDelayParsingFailed));
+        Assert.Equal(EventLevel.Warning, warning.Level);
+        Assert.Collection(
+            warning.Payload!,
+            header => Assert.Equal(SensitiveDataHelper.RedactedValue, header),
+            exception => Assert.Equal(nameof(FormatException), exception));
+    }
 
     [Fact]
     public void TryGetGrpcRetryDelay_NoRetryInfo_ReturnsNull()
