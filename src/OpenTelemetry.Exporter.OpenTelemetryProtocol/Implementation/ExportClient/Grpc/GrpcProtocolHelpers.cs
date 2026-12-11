@@ -30,7 +30,7 @@ internal static class GrpcProtocolHelpers
     internal const string StatusTrailer = "grpc-status";
     internal const string MessageTrailer = "grpc-message";
 
-    public static Status GetResponseStatus(HttpResponseMessage httpResponse, HttpHeaders trailingHeaders)
+    public static Status GetResponseStatus(HttpResponseMessage httpResponse, HttpHeaders trailingHeaders, out HttpHeaders? statusHeaders)
     {
         try
         {
@@ -40,13 +40,13 @@ internal static class GrpcProtocolHelpers
             var hasTrailingHeaders = trailingHeaders.Any();
 #endif
 
-            return hasTrailingHeaders
-                ? GetStatusCore(trailingHeaders)
-                : GetStatusCore(httpResponse.Headers);
+            statusHeaders = hasTrailingHeaders ? trailingHeaders : httpResponse.Headers;
+            return GetStatusCore(statusHeaders);
         }
         catch (Exception ex)
         {
             // Handle error from parsing badly formed status
+            statusHeaders = null;
             return new Status(StatusCode.Internal, ex.Message, ex);
         }
     }
@@ -82,7 +82,7 @@ internal static class GrpcProtocolHelpers
         return new Status((StatusCode)statusValue, grpcMessage ?? string.Empty);
     }
 
-    public static string? GetHeaderValue(HttpHeaders? headers, string name, bool first = false)
+    public static string? GetHeaderValue(HttpHeaders? headers, string name, bool throwOnMultipleValues = true)
     {
         if (headers == null)
         {
@@ -107,14 +107,7 @@ internal static class GrpcProtocolHelpers
             {
                 return result;
             }
-
-            if (first)
-            {
-                return result;
-            }
         }
-
-        throw new InvalidOperationException($"Multiple {name} headers.");
 #else
         if (!headers.TryGetValues(name, out var values))
         {
@@ -130,14 +123,14 @@ internal static class GrpcProtocolHelpers
                 return null;
             case 1:
                 return valuesArray[0];
-            default:
-                if (first)
-                {
-                    return valuesArray[0];
-                }
-
-                throw new InvalidOperationException($"Multiple {name} headers.");
         }
 #endif
+
+        if (throwOnMultipleValues)
+        {
+            throw new InvalidOperationException($"Multiple {name} headers.");
+        }
+
+        return null;
     }
 }
