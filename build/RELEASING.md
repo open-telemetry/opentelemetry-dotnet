@@ -24,7 +24,6 @@ Maintainers (admins) are needed to merge PRs and for the push to NuGet.**
            * `OpenTelemetry.Exporter.Console` - Defined by spec
            * `OpenTelemetry.Exporter.InMemory` - Defined by spec
            * `OpenTelemetry.Exporter.OpenTelemetryProtocol` - Defined by spec
-           * `OpenTelemetry.Exporter.Zipkin` - Defined by spec
            * `OpenTelemetry.Extensions.Hosting` - Fundamental infrastructure
            * `OpenTelemetry.Extensions.Propagators` - Defined by spec
 

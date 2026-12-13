@@ -7,6 +7,43 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+* Fixed every scrape failing once a metric point has an attribute value whose
+  conversion to a string throws an exception. The value of such an attribute is
+  now treated as empty, and a warning event is written.
+  ([#8141](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8141))
+
+* Fixed a metric tag, resource constant label or `target_info` resource
+  attribute named `__name__` being written as a label. Such a label is no
+  longer written.
+  ([#8146](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8146))
+
+* A scrape response which exceeds `MaxScrapeResponseSizeBytes`, or which has
+  metrics with tags that are too large to be serialized, now omits those
+  metrics and logs an error event, instead of failing with HTTP 500. The scrape
+  still fails when none of the metrics fit. Increase `MaxScrapeResponseSizeBytes`
+  if metrics are omitted because the response is too large.
+  ([#8139](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8139))
+
+* Fixed the response buffers of a scrape format being kept for the lifetime of
+  the exporter once a scrape has requested that format. Buffers which have not
+  been needed for 5 minutes are now released the next time a scrape collects
+  metrics.
+  ([#8154](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8154))
+
+* Fixed the values of counter and histogram points being missing from a scrape
+  response when the points are written as the same series, such as when they
+  only differ by a tag with an empty or `null` value. The values of such points
+  are now added together.
+  ([#8156](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8156))
+
+* The exporter can now cancel slow writes of an older scrape response when
+  another scrape is waiting for a response buffer.
+  ([#8168](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8168))
+
+## 1.21.0-beta.1
+
+Released 2026-Nov-11
+
 * Fixed OpenMetrics scrape responses containing a `# UNIT` line whose unit is
   not an underscore-separated suffix of the metric family name (for example
   `auth.failedlogins` with the unit `logins`), which caused scrapers such as
@@ -33,6 +70,33 @@ Notes](../../RELEASENOTES.md).
 * Fixed arrays of string-valued key/value pairs being
   serialized as JSON arrays of strings instead of JSON objects.
   ([#7694](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7694))
+
+* Fixed scrape clients which stop reading their response delaying other
+  scrapes until `ScrapeResponseTimeoutMilliseconds` elapses.
+  ([#8041](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8041))
+
+* **Breaking Change** Dropped support for `net8.0` and `net9.0`.
+  ([#6899](https://github.com/open-telemetry/opentelemetry-dotnet/pull/6899))
+
+* Add support for .NET 11.0.
+  ([#6899](https://github.com/open-telemetry/opentelemetry-dotnet/pull/6899))
+
+* Fixed a scrape response containing the same series (metric name and labels)
+  more than once, which causes Prometheus to reject the whole response, such as
+  when metric or tag names are the same once escaped, tag names become the same
+  when UTF-8 encoded, or the scope information is disabled. Duplicate series are
+  now dropped, and a warning event is written.
+  A metric which has the name of a sample that is generated for another one
+  (for example `_sum` of a histogram) is now dropped, and a warning event is
+  written.
+  ([#8076](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8076))
+
+* An `OutOfMemoryException` thrown while converting an attribute value to a
+  string is no longer swallowed and the attribute dropped; it now propagates.
+  ([#7929](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7929))
+
+* Updated OpenTelemetry core component version(s) to `1.21.0`.
+  ([#8119](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8119))
 
 ## 1.20.1-beta.1
 

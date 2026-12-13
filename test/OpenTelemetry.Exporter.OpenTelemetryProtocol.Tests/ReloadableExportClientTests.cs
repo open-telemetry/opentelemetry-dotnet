@@ -81,7 +81,7 @@ public sealed class ReloadableExportClientTests
 
         configuration["Headers"] = "invalid";
         configuration.Reload();
-        var warning = Assert.Single(listener.Messages, message => message.EventId == 44);
+        var warning = Assert.Single(listener.Messages, message => message.EventName == nameof(OpenTelemetryProtocolExporterEventSource.ExportClientReloadFailed));
         Assert.NotNull(warning.Message);
         Assert.DoesNotContain("The previous client remains active", warning.Message, StringComparison.Ordinal);
         Assert.NotNull(warning.Payload);

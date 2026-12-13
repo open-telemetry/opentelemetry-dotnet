@@ -9,9 +9,7 @@ using System.Net.Http.Headers;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient.Tests;
 
-#pragma warning disable CA1515 // Consider making public types internal
-public class HttpRetryTestCase
-#pragma warning restore CA1515 // Consider making public types internal
+internal sealed class HttpRetryTestCase
 {
     private static readonly TimeSpan MinThrottleDelay = TimeSpan.FromMilliseconds(100);
 
@@ -28,7 +26,15 @@ public class HttpRetryTestCase
 
     internal HttpRetryAttempt[] RetryAttempts { get; }
 
-    public static TheoryData<HttpRetryTestCase> GetHttpTestCases() =>
+    public static TheoryData<string> GetHttpTestCases()
+        => [.. CreateTestCases().Select(testCase => testCase.testRunnerName)];
+
+    public static HttpRetryTestCase GetTestCase(string name)
+        => CreateTestCases().Single(testCase => string.Equals(testCase.testRunnerName, name, StringComparison.Ordinal));
+
+    public override string ToString() => this.testRunnerName;
+
+    private static HttpRetryTestCase[] CreateTestCases() =>
     [
         new HttpRetryTestCase("NetworkError", [new(statusCode: null)]),
         new HttpRetryTestCase("NetworkError with expired deadline", [new(statusCode: null, isDeadlineExceeded: true, expectedSuccess: false)]),
@@ -49,8 +55,12 @@ public class HttpRetryTestCase
         new HttpRetryTestCase("ResponseEnded HttpRequestError", [new(statusCode: null, httpRequestException: new(HttpRequestError.ResponseEnded))]),
         new HttpRetryTestCase("ConfigurationLimitExceeded HttpRequestError", [new(statusCode: null, expectedSuccess: false, httpRequestException: new(HttpRequestError.ConfigurationLimitExceeded))]),
 #endif
-        new HttpRetryTestCase("GatewayTimeout", [new(statusCode: HttpStatusCode.GatewayTimeout, throttleDelay: TimeSpan.FromSeconds(1))]),
+        new HttpRetryTestCase("RequestTimeout", [new(statusCode: HttpStatusCode.RequestTimeout)]),
+        new HttpRetryTestCase("RequestTimeout w/ Retry-After", [new(statusCode: HttpStatusCode.RequestTimeout, throttleDelay: TimeSpan.FromSeconds(1), expectedThrottled: true)]),
+        new HttpRetryTestCase("BadGateway w/ Retry-After", [new(statusCode: HttpStatusCode.BadGateway, throttleDelay: TimeSpan.FromSeconds(1), expectedThrottled: true)]),
+        new HttpRetryTestCase("GatewayTimeout w/ Retry-After", [new(statusCode: HttpStatusCode.GatewayTimeout, throttleDelay: TimeSpan.FromSeconds(1), expectedThrottled: true)]),
         new HttpRetryTestCase("ServiceUnavailable", [new(statusCode: HttpStatusCode.ServiceUnavailable, throttleDelay: TimeSpan.FromSeconds(1), expectedThrottled: true)]),
+        new HttpRetryTestCase("InternalServerError w/ Retry-After", [new(statusCode: HttpStatusCode.InternalServerError, throttleDelay: TimeSpan.FromSeconds(1), expectedSuccess: false)]),
 
         // A "Retry-After: 0" is clamped to a non-zero minimum
         new HttpRetryTestCase("ServiceUnavailable w/ zero Retry-After", [new(statusCode: HttpStatusCode.ServiceUnavailable, throttleDelay: TimeSpan.Zero, expectedThrottled: true, expectedRetryDelay: MinThrottleDelay, expectedNextRetryDelayMilliseconds: 150)]),
@@ -98,8 +108,6 @@ public class HttpRetryTestCase
                 new(statusCode: HttpStatusCode.ServiceUnavailable, isDeadlineExceeded: true, expectedSuccess: false),
             ]),
     ];
-
-    public override string ToString() => this.testRunnerName;
 
     internal sealed class HttpRetryAttempt
     {

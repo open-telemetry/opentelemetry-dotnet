@@ -29,14 +29,14 @@ dotnet test test/OpenTelemetry.Tests/OpenTelemetry.Tests.csproj --filter "FullyQ
 **Test for a specific TFM** (Windows also supports `net472`):
 
 ```sh
-dotnet test test/OpenTelemetry.Tests/OpenTelemetry.Tests.csproj --framework net10.0
+dotnet test test/OpenTelemetry.Tests/OpenTelemetry.Tests.csproj --framework net11.0
 ```
 
 **Test all projects for a specific TFM** (as CI does, skipping the projects
 which do not target it):
 
 ```sh
-dotnet build ./build/OpenTelemetry.proj -t:Test -p:Configuration=Release -p:TargetFramework=net10.0
+dotnet build ./build/OpenTelemetry.proj -t:Test -p:Configuration=Release -p:TargetFramework=net11.0
 ```
 
 **Check code formatting:**
@@ -343,3 +343,6 @@ Agent skills for common tasks in this repository are in [`.github/skills`](.gith
   code change against this repository's conventions.
 - [`performance-benchmark`](.github/skills/performance-benchmark/SKILL.md) - write
   and run BenchmarkDotNet benchmarks to validate the performance impact of a change.
+- [`security-advisory`](.github/skills/security-advisory/SKILL.md) - investigate,
+  triage and fix GitHub Security Advisories and security scanner findings without
+  accidentally disclosing them.

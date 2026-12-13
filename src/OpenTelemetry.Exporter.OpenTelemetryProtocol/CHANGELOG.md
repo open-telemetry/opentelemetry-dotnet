@@ -7,6 +7,193 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+* The experimental disk retry feature now rechecks directory permissions before
+  reading, leasing, writing or removing stored requests on .NET 10 and later
+  on non-Windows platforms. Leasing or claiming a file checks for an existing
+  destination before renaming and skips the copy fallback on permission errors.
+  ([#8214](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8214))
+
+* On Linux, the experimental disk retry feature now verifies directory
+  ownership on .NET 10 and later when a user namespace can report the same user
+  ID for different owners. The check sets the directory's last access time to
+  its existing value. If that fails, including on a read-only file system, the
+  directory is rejected.
+  ([#8214](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8214))
+
+* With experimental retry enabled, the OTLP/HTTP exporter retries
+  `408 Request Timeout`. In-memory retry honors `Retry-After` for all
+  retryable HTTP status codes.
+  ([#8215](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8215))
+
+* The OTLP/gRPC exporter preserves the gRPC status when a response contains
+  duplicate retry metadata. With experimental retry enabled, it uses
+  `RetryInfo` from trailers-only responses to determine retry eligibility
+  and redacts malformed retry metadata in diagnostic warnings.
+  ([#8215](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8215))
+
+* Reload OTLP export clients when named exporter options or `UseOtlpExporter`
+  configuration changes, without recreating providers. Protocol, maximum request
+  size, experimental/retry settings, processor/batch options, and metric reader
+  options remain fixed for the lifetime of each exporter or pipeline. Shutdown
+  cancels only that exporter's requests on caller-provided HTTP clients. See
+  [reloading named exporter configuration](README.md#reloading-named-exporter-configuration).
+  ([#7842](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7842))
+
+## 1.22.0-rc.1
+
+Released 2026-Dec-02
+
+* **Breaking:** `HttpClient` instances created by the exporter directly no
+  longer automatically store cookies set by responses from the endpoint or
+  send them with later export requests, except in browser environments where
+  cookie handling is unchanged. Explicitly configured `Cookie` headers are
+  still sent. See [Configure HttpClient](README.md#configure-httpclient)
+  to prevent `HttpClient` created by `IHttpClientFactory` from using cookies.
+  ([#8131](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8131))
+
+* Fixed the OTLP/gRPC exporter not exporting again on .NET after a connection
+  to the `https` endpoint was made without HTTP/2 being negotiated. The
+  `HttpClient` created by the exporter is now replaced when this happens. An
+  `HttpClient` supplied through `HttpClientFactory` is not replaced.
+  ([#8144](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8144))
+
+* **Breaking:** `ExportProcessorType.Simple` no longer exports each span or log
+  record on the thread which ended it, which could stall an application under
+  concurrent load. Each is still exported on its own, in order, as soon as it
+  has ended, but by a thread of the processor, so it may not have been exported
+  when the call that ended it returns, and at most 2048 are queued before
+  further ones are dropped. Call `ForceFlush()` and check its result to wait
+  for pending exports. On single-threaded platforms, it triggers export without
+  waiting and returns `false` while exports are still pending.
+  ([#8134](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8134))
+
+* Fixed a whole batch of log records being dropped when the exception, scopes
+  or attributes of one of the log records cannot be read. Only the data which
+  could not be read, and any that follows it in the same scope or attribute
+  list, is now left out of that log record, and is counted as dropped.
+  ([#8143](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8143))
+
+* Fixed the experimental disk retry feature resending stored requests without
+  suppressing instrumentation, so that the exporter's own requests could be
+  traced and exported by the application's exporters.
+  ([#8164](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8164))
+
+* Fixed `OtlpMetricExporter` dropping every collection once the metrics did not
+  fit in a single request of `OtlpExporterOptions.MaxRequestSizeBytes`, which
+  with cumulative temporality stopped the export of all metrics until the
+  process was restarted. Such a batch is now sent as several requests, each cut
+  at the end of a metric point, and only a metric point which does not fit in a
+  request on its own is dropped.
+  ([#8132](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8132))
+
+* Fixed the experimental disk retry feature creating the retry directory and
+  its `traces`, `metrics` and `logs` subdirectories with the default
+  permissions instead of being accessible to the current user only when
+  running on .NET on non-Windows platforms. This could also cause creating the
+  exporter to fail when the umask of the process left them writable by other
+  users. Directories that already exist are not changed, so those created by
+  earlier versions need their permissions restricted manually.
+  ([#8162](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8162))
+
+* Fixed the experimental disk retry feature creating the directories in the
+  path of the retry directory before checking the directory they are created in
+  when running on .NET on non-Windows platforms. They are now created one at a
+  time, once the directory above has passed the checks.
+  ([#8162](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8162))
+
+* **Breaking:** When running on .NET on non-Windows platforms, a directory in
+  the path of the experimental disk retry directory which is writable by its
+  group or by other users is no longer accepted even if it has the sticky bit
+  set (such as `/tmp`), and a directory or symbolic link whose owner cannot be
+  determined is no longer accepted. Use a directory which only the
+  application's user can write to, or disable the checks by setting
+  `OTEL_DOTNET_EXPERIMENTAL_OTLP_DISK_RETRY_CHECK_PERMISSIONS` to `false`.
+  ([#8160](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8160))
+
+## 1.21.0
+
+Released 2026-Nov-11
+
+* Hardened the experimental disk retry feature.
+  * **Breaking:** When running on .NET on non-Windows platforms, creating the
+    exporter now throws an `UnauthorizedAccessException` if the retry
+    directory could be changed by another user. The retry directory must be
+    owned by the current user and must not be writable by its group or by
+    other users. Each directory and symbolic link in its path must be owned by
+    the current user or by root, and those directories must not be writable
+    by their group or by other users unless they have the sticky bit set (such
+    as `/tmp`). These checks can be disabled by setting the new
+    `OTEL_DOTNET_EXPERIMENTAL_OTLP_DISK_RETRY_CHECK_PERMISSIONS` setting to
+    `false`.
+  ([#7964](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7964))
+
+## 1.21.0-rc.2
+
+Released 2026-Nov-09
+
+* Fixed unbounded resource serialization buffer growth and incorrect buffer
+  reuse after buffer allocation failures.
+  ([#8069](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8069))
+
+* Fixed exporter option initialization failing when environment variable access
+  is denied.
+  ([#8070](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8070))
+
+* Fixed `OTEL_EXPORTER_OTLP_HEADERS` (and the `Headers` option) being decoded
+  before it was split into headers, so that a percent-encoded `,` in a value
+  started a new header and encoded leading or trailing whitespace was removed.
+  ([#8075](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8075))
+
+* Fixed the retry delay of a gRPC response being ignored or misread when a
+  length which does not fit in an `int` was truncated instead of being
+  rejected.
+  ([#8075](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8075))
+
+* Fixed the retry delay of a gRPC response being ignored or misread when a
+  field did not have the wire type that its number defines, instead of the
+  field being skipped.
+  ([#8075](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8075))
+
+* Fixed the retry delay of a gRPC response being misread when the `retry_delay`
+  field was repeated, instead of the occurrences being merged.
+  ([#8075](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8075))
+
+* Fixed the retry delay of a gRPC response being ignored when the
+  `grpc-status-details-bin` trailer was Base64-encoded without padding, as
+  emitted by gRPC-Go.
+  ([#8075](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8075))
+
+* The retry delay in the `grpc-status-details-bin` trailer of a gRPC response is
+  now ignored if the status code in the details contradicts the `grpc-status`
+  of the response.
+  ([#8078](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8078))
+
+* Attribute values implementing `IUtf8SpanFormattable` (.NET 10+) that are not
+  already handled as a built-in type are now formatted directly into the export
+  buffer with `TryFormat` and exported as string attributes, instead of through
+  `ToString()`.
+  ([#7929](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7929))
+
+* An `OutOfMemoryException` thrown while converting an attribute value to a
+  string is no longer swallowed and the attribute dropped; it now propagates.
+  ([#7929](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7929))
+
+* Fixed string attribute values truncated by an attribute value length limit
+  ending in half of a surrogate pair. The truncated value now ends before the
+  pair instead.
+  ([#7929](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7929))
+
+* Added support for batching the metric points exported by the periodic
+  exporting metric reader. Set
+  `PeriodicExportingMetricReaderOptions.MaxExportBatchSize` to limit the
+  number of metric points in each exported batch. It can also be configured
+  with the `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` environment variable.
+  ([#8053](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8053))
+
+## 1.21.0-rc.1
+
+Released 2026-Oct-28
+
 * Fixed experimental in-memory retries exceeding the export timeout when a
   retried request stalls.
   ([#7977](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7977))
@@ -37,13 +224,11 @@ Notes](../../RELEASENOTES.md).
   exported as arrays of strings instead of maps.
   ([#7694](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7694))
 
-* Reload OTLP export clients when named exporter options or `UseOtlpExporter`
-  configuration changes, without recreating providers. Protocol, maximum request
-  size, experimental/retry settings, processor/batch options, and metric reader
-  options remain fixed for the lifetime of each exporter or pipeline. Shutdown
-  cancels only that exporter's requests on caller-provided HTTP clients. See
-  [reloading named exporter configuration](README.md#reloading-named-exporter-configuration).
-  ([#7842](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7842))
+* **Breaking Change** Dropped support for `net8.0` and `net9.0`.
+  ([#6899](https://github.com/open-telemetry/opentelemetry-dotnet/pull/6899))
+
+* Add support for .NET 11.0.
+  ([#6899](https://github.com/open-telemetry/opentelemetry-dotnet/pull/6899))
 
 ## 1.20.1
 

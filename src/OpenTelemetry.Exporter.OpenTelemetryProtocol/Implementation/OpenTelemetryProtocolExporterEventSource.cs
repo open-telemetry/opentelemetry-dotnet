@@ -8,6 +8,8 @@ using OpenTelemetry.Internal;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation;
 
+// Any redaction here is best-effort only - we do not guarantee that any exception will be free of potentially sensitive information
+
 [EventSource(Name = "OpenTelemetry-Exporter-OpenTelemetryProtocol")]
 internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IConfigurationExtensionsLogger
 {
@@ -86,11 +88,12 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
     }
 
     [NonEvent]
-    public void GrpcRetryDelayParsingFailed(string? grpcStatusDetailsHeader, Exception ex)
+    public void GrpcRetryDelayParsingFailed(Exception ex)
     {
         if (Log.IsEnabled(EventLevel.Warning, EventKeywords.All))
         {
-            this.GrpcRetryDelayParsingFailed(grpcStatusDetailsHeader ?? "null", ex.ToInvariantString());
+            // Retain the header field in the event payload with a fixed redaction marker.
+            this.GrpcRetryDelayParsingFailed(SensitiveDataHelper.RedactedValue, ex.GetType().Name);
         }
     }
 
@@ -201,7 +204,7 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
     public void ExportFailure(string endpoint, string message, string statusString)
         => this.WriteEvent(23, endpoint, message, statusString);
 
-    [Event(24, Message = "Failed to parse gRPC retry delay from header grpcStatusDetailsHeader: '{0}'. Exception: {1}", Level = EventLevel.Warning)]
+    [Event(24, Message = "Failed to parse gRPC retry delay ({1}).", Level = EventLevel.Warning)]
     public void GrpcRetryDelayParsingFailed(string grpcStatusDetailsHeader, string exception)
         => this.WriteEvent(24, grpcStatusDetailsHeader, exception);
 
@@ -363,29 +366,6 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
     internal void RequestDiscardedDueToSizeLimit(string signalType, long itemCount, int requestSizeBytes, int maxRequestSizeBytes)
         => this.WriteEvent(41, signalType, itemCount, requestSizeBytes, maxRequestSizeBytes);
 
-    [Event(
-        44,
-        Message = "An error occurred while reloading the OTLP {0} export client for options '{1}'. Exception: {2}",
-        Level = EventLevel.Warning)]
-    internal void ExportClientReloadFailed(string signalType, string optionsName, string exception)
-        => this.WriteEvent(44, signalType, optionsName, exception);
-
-    [Event(
-        43,
-        Message = "OTLP export client reload ignored a protocol change. The exporter must be restarted to change protocol.",
-        Level = EventLevel.Warning)]
-    internal void ExportClientProtocolChangeIgnored()
-        => this.WriteEvent(43);
-
-    [NonEvent]
-    internal void ExportClientReloadFailed(OtlpSignalType signalType, string optionsName, Exception ex)
-    {
-        if (Log.IsEnabled(EventLevel.Warning, EventKeywords.All))
-        {
-            this.ExportClientReloadFailed(signalType.ToString(), optionsName, ex.ToInvariantString());
-        }
-    }
-
     [NonEvent]
     internal void HttpClientFactoryUnavailable(string httpClientName, Exception ex)
     {
@@ -408,6 +388,79 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
         Level = EventLevel.Warning)]
     internal void RetryDeadlineExceeded()
         => this.WriteEvent(43);
+
+    [Event(
+        44,
+        Message = "The gRPC status code {0} of the response is contradicted by the status code {1} in the gRPC status details. The status details will be ignored.",
+        Level = EventLevel.Warning)]
+    internal void GrpcStatusDetailsCodeMismatch(int grpcStatusCode, int detailsStatusCode)
+        => this.WriteEvent(44, grpcStatusCode, detailsStatusCode);
+
+    [NonEvent]
+    internal void LogRecordDataReadFailed(string dataName, Exception ex)
+    {
+        if (Log.IsEnabled(EventLevel.Warning, EventKeywords.All))
+        {
+            string exception;
+            try
+            {
+                exception = ex.ToInvariantString();
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // The exception was thrown by data which could not be read, so it may
+                // not be possible to convert it to a string either. Reporting the
+                // failure must not fail the serialization of the log record.
+                exception = ex.GetType().ToString();
+            }
+
+            this.LogRecordDataReadFailed(dataName, exception);
+        }
+    }
+
+    [Event(
+        45,
+        Message = "Failed to read the {0} of a log record. The log record will be exported without it. Exception: {1}",
+        Level = EventLevel.Warning)]
+    internal void LogRecordDataReadFailed(string dataName, string exception)
+        => this.WriteEvent(45, dataName, exception);
+
+    [Event(
+        46,
+        Message = "A metric point of the metric '{0}' was dropped because its serialized size exceeds the maximum request size of {1} bytes.",
+        Level = EventLevel.Error)]
+    internal void MetricPointDroppedDueToSizeLimit(string metricName, int maxRequestSizeBytes)
+        => this.WriteEvent(46, metricName, maxRequestSizeBytes);
+
+    [Event(
+        47,
+        Message = "Metrics batch containing {0} item(s) exceeded the maximum request size of {1} bytes and was exported as {2} requests.",
+        Level = EventLevel.Warning)]
+    internal void BatchExportedAsMultipleRequests(long itemCount, long maxRequestSizeBytes, long requestCount)
+        => this.WriteEvent(47, itemCount, maxRequestSizeBytes, requestCount);
+
+    [NonEvent]
+    internal void ExportClientReloadFailed(OtlpSignalType signalType, string optionsName, Exception ex)
+    {
+        if (Log.IsEnabled(EventLevel.Warning, EventKeywords.All))
+        {
+            this.ExportClientReloadFailed(signalType.ToString(), optionsName, ex.ToInvariantString());
+        }
+    }
+
+    [Event(
+        48,
+        Message = "OTLP export client reload ignored a protocol change. The exporter must be restarted to change protocol.",
+        Level = EventLevel.Warning)]
+    internal void ExportClientProtocolChangeIgnored()
+        => this.WriteEvent(48);
+
+    [Event(
+        49,
+        Message = "An error occurred while reloading the OTLP {0} export client for options '{1}'. Exception: {2}",
+        Level = EventLevel.Warning)]
+    internal void ExportClientReloadFailed(string signalType, string optionsName, string exception)
+        => this.WriteEvent(49, signalType, optionsName, exception);
 
     private static string RedactEndpointUri(Uri endpoint)
     {

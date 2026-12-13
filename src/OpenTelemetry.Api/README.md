@@ -106,6 +106,105 @@ Baggage.ClearBaggage();
 The recommended way to add Baggage is to use the `Baggage.SetBaggage()` API.
 OpenTelemetry users should not use the `Activity.AddBaggage` method.
 
+#### Baggage flow across asynchronous calls
+
+By default, `Baggage.Current` flows into child execution contexts as a snapshot.
+Assigning `Baggage.Current` or calling the static `SetBaggage`, `RemoveBaggage`,
+or `ClearBaggage` methods updates the current execution context and contexts
+subsequently forked from it. Previously forked contexts keep their own baggage.
+The same behavior applies when a static method receives an explicit `Baggage`
+argument. This describes the default `AsyncLocal` runtime context carrier;
+applications that select another `RuntimeContext.ContextSlotType` retain that
+carrier's propagation behavior.
+
+Changes made inside an awaited asynchronous method do not update the caller's
+baggage. To propagate enrichment back to a caller, return the updated baggage
+and assign it in the caller's context:
+
+```csharp
+Baggage.Current = await EnrichBaggageAsync(Baggage.Current);
+await SendRequestAsync();
+
+static async Task<Baggage> EnrichBaggageAsync(Baggage baggage)
+{
+    var tenantId = await LookupTenantIdAsync();
+    return baggage.SetBaggage("tenant.id", tenantId);
+}
+```
+
+Returning a new `Baggage` value from an instance method still requires assigning
+that value if it should become current. Synchronous helper calls update their
+caller's current execution context as before.
+
+##### Temporary compatibility option: insecure legacy flow
+
+Earlier versions shared a mutable baggage holder between inherited execution
+contexts. That allowed awaited helpers and parallel tasks to update their
+caller's baggage. Applications that require time to migrate can restore that
+behavior by enabling the `OpenTelemetry.Baggage.AllowUnsafeLegacyFlow`
+[AppContext switch](https://learn.microsoft.com/dotnet/api/system.appcontext)
+before the first use of `Baggage`.
+
+For SDK-style .NET applications, add the switch to the application's project
+file so the host configures it at startup:
+
+```xml
+<ItemGroup>
+  <RuntimeHostConfigurationOption
+      Include="OpenTelemetry.Baggage.AllowUnsafeLegacyFlow"
+      Value="true" />
+</ItemGroup>
+```
+
+This generates an entry in the application's `.runtimeconfig.json`
+`runtimeOptions.configProperties`. For .NET Framework applications that use
+`App.config`, configure the switch as follows:
+
+```xml
+<configuration>
+  <runtime>
+    <AppContextSwitchOverrides
+        value="OpenTelemetry.Baggage.AllowUnsafeLegacyFlow=true" />
+  </runtime>
+</configuration>
+```
+
+For ASP.NET applications on .NET Framework, configure the switch in the
+application's `Web.config` using `appSettings`:
+
+```xml
+<configuration>
+  <appSettings>
+    <add key="AppContext.SetSwitch:OpenTelemetry.Baggage.AllowUnsafeLegacyFlow"
+         value="true" />
+  </appSettings>
+</configuration>
+```
+
+Applications can also set the switch in startup code before any component
+uses `Baggage`:
+
+```csharp
+AppContext.SetSwitch("OpenTelemetry.Baggage.AllowUnsafeLegacyFlow", true);
+```
+
+An unset or `false` switch keeps the isolated behavior. The selected mode is
+cached when `Baggage` initializes. Configure it at startup and restart the
+application after changing it. SDK configuration, dependency injection, and
+later `AppContext.SetSwitch` calls do not update the cached mode.
+
+> [!WARNING]
+> The legacy flow is insecure for independent operations. A write can change
+> baggage seen by an operation that is already running, its parent, or its siblings.
+> This can mix baggage belonging to different users and propagate it with the
+> wrong operation. The compatibility option restores this risk; it does not
+> provide isolation between requests or messages. Use it only temporarily while
+> migrating applications, then remove it.
+
+This changes the default behavior of existing applications. The compatibility
+option provides a migration path; enabling it does not make the new default
+backward compatible.
+
 ## Introduction to OpenTelemetry .NET Tracing API
 
 .NET runtime had `Activity` class for a long time, which was meant to be used
@@ -459,11 +558,13 @@ and
 context.
 
 > [!NOTE]
-> If you are using the instrumentation libraries shipped from this repo [e.g.
+> If you are using the instrumentation libraries shipped from the
+[opentelemetry-dotnet-contrib](https://github.com/open-telemetry/opentelemetry-dotnet-contrib)
+repo [e.g.
 [ASP.NET
-Core](https://github.com/open-telemetry/opentelemetry-dotnet/tree/main/src/OpenTelemetry.Instrumentation.AspNetCore)
+Core](https://github.com/open-telemetry/opentelemetry-dotnet-contrib/tree/main/src/OpenTelemetry.Instrumentation.AspNetCore)
 or
-[HttpClient](https://github.com/open-telemetry/opentelemetry-dotnet/tree/main/src/OpenTelemetry.Instrumentation.Http)],
+[HttpClient](https://github.com/open-telemetry/opentelemetry-dotnet-contrib/tree/main/src/OpenTelemetry.Instrumentation.Http)],
 context propagation is done by using the
 [default](https://github.com/open-telemetry/opentelemetry-dotnet/blob/d924663dc3d6bfdf737bc49ceaa1addcec90a2d6/src/OpenTelemetry/Sdk.cs#L34-L38)
 propagator. The default can be updated by calling
@@ -473,6 +574,79 @@ Propagator Api used by the instrumentation libraries is different than
 [DistributedContextPropagator](https://learn.microsoft.com/dotnet/api/system.diagnostics.distributedcontextpropagator)
 available in `System.Diagnostics`. Implementing this will have no impact on the
 propagation, if used alongside instrumentation libraries.
+
+### Environment variables as carriers
+
+The OpenTelemetry Specification defines a mechanism for using
+[environment variables as context propagation carriers](https://opentelemetry.io/docs/specs/otel/context/env-carriers/).
+
+When network protocols are not applicable, context and baggage can also be
+propagated through environment variables. Use
+`EnvironmentVariableCarrier.CurrentProcess` to read a normalized snapshot of the
+current process environment, and use `EnvironmentVariableCarrier.Set` to inject
+context into the environment dictionary of a child process. For a runnable
+end-to-end example, see
+[`examples/EnvironmentVariables`](../../examples/EnvironmentVariables/Program.cs).
+
+> [!IMPORTANT]
+> A process' environment variables may contain sensitive information, like secrets
+> or credentials. Ensure that any environment variables used for context propagation
+> are not exposed to untrusted child processes.
+>
+> See [Environment Variables as Context Propagation Carriers](https://opentelemetry.io/docs/specs/otel/context/env-carriers/#security)
+> for more information about security considerations when propagating context via
+> environment variables.
+
+```csharp
+using System.Diagnostics;
+using OpenTelemetry.Context.Propagation;
+
+var propagator = new CompositeTextMapPropagator(
+[
+    new TraceContextPropagator(),
+    new BaggagePropagator(),
+]);
+
+// Child process startup: extract from the current process' environment snapshot
+var parentContext = propagator.Extract(
+    default,
+    EnvironmentVariableCarrier.CurrentProcess,
+    EnvironmentVariableCarrier.Get);
+
+Baggage.Current = parentContext.Baggage;
+
+using var activity = activitySource.StartActivity(
+    "RunChildProcess",
+    ActivityKind.Internal,
+    parentContext.ActivityContext);
+
+var startInfo = new ProcessStartInfo("child.exe")
+{
+    UseShellExecute = false,
+};
+
+foreach (DictionaryEntry environmentVariable in Environment.GetEnvironmentVariables())
+{
+    startInfo.Environment[(string)environmentVariable.Key] = (string?)environmentVariable.Value;
+}
+
+// Parent process: inject into the child process environment copy
+var context = new PropagationContext(activity?.Context ?? default, Baggage.Current);
+propagator.Inject(context, startInfo.Environment, EnvironmentVariableCarrier.Set);
+```
+
+`EnvironmentVariableCarrier` normalizes keys by uppercasing ASCII letters,
+replacing non-ASCII letters, non-digits, and non-underscore characters with
+underscores, and prefixing `_` when a key would otherwise start with a digit.
+Values are treated as opaque strings and are not validated or modified by the
+carrier.
+
+When reading from a carrier, `EnvironmentVariableCarrier.Get` normalizes the
+requested key and reads only that normalized environment variable name. A
+non-normalized carrier key is not read, even when it would normalize to the
+requested key. Use `EnvironmentVariableCarrier.Capture`,
+`EnvironmentVariableCarrier.CurrentProcess`, or `EnvironmentVariableCarrier.Set`
+to ensure carrier keys are normalized.
 
 ## Introduction to OpenTelemetry .NET Metrics API
 
@@ -549,7 +723,7 @@ seeing these internal logs.
 ## References
 
 * [OpenTelemetry Baggage API specification](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/baggage/api.md)
-* [OpenTelemetry Logs Bridge API specification](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/logs/bridge-api.md)
+* [OpenTelemetry Logs API specification](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/logs/api.md)
 * [OpenTelemetry Metrics API specification](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/metrics/api.md)
 * [OpenTelemetry Propagators API specification](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/context/api-propagators.md)
 * [OpenTelemetry Tracing API specification](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/trace/api.md)

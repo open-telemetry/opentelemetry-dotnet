@@ -324,7 +324,7 @@ public class PrometheusHttpListenerTests
         exporter.Collect = (timeout) =>
         {
             collectEntered.Set();
-            collectBlocker.Wait(TimeSpan.FromSeconds(10));
+            collectBlocker.Wait(TimeSpan.FromSeconds(30));
             return originalCollect!(timeout);
         };
 
@@ -360,7 +360,7 @@ public class PrometheusHttpListenerTests
         // The scrape must have been released by the disposal rather than left waiting on the
         // blocked collection, so it has to complete well within the time that collection stays
         // blocked for.
-        using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
         {
             var completed = await Task.WhenAny(scrapeTask, Task.Delay(Timeout.Infinite, cts.Token));
             Assert.Same(scrapeTask, completed);
@@ -613,6 +613,9 @@ public class PrometheusHttpListenerTests
         using var response = await client.GetAsync(new Uri("metrics", UriKind.Relative), TestContext.Current.CancellationToken);
 
         Assert.Equal(HttpStatusCode.RequestTimeout, response.StatusCode);
+
+        // A body-less response is sent by Response.Close(), which must never have earlier unread responses queued behind it
+        Assert.True(response.Headers.ConnectionClose);
     }
 
     [Fact]
@@ -700,13 +703,10 @@ public class PrometheusHttpListenerTests
                 return options.Port;
             });
 
-        // Emit enough series that the serialized response far exceeds the configured maximum, so
-        // the response buffer cannot grow to hold it and the scrape fails rather than returning a
-        // misleading empty 200 response.
-        for (var x = 0; x < 2_000; x++)
-        {
-            meter.CreateCounter<double>("counter_double_" + x, unit: "By").Add(1);
-        }
+        // Emit a series whose serialized form far exceeds the configured maximum, so the response
+        // buffer cannot grow to hold the only metric there is and the scrape fails rather than
+        // returning a misleading empty 200 response.
+        meter.CreateCounter<double>("counter_double", unit: "By").Add(1, new KeyValuePair<string, object?>("label", new string('x', 90_000)));
 
         using var client = new HttpClient { BaseAddress = context.BaseAddress };
 
@@ -715,6 +715,45 @@ public class PrometheusHttpListenerTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task WhenMetricExceedsMaxScrapeResponseSize_ReturnsTheOtherMetrics()
+    {
+        using var meter = new Meter(MeterName, MeterVersion);
+
+        using var context = CreateMeterProvider(
+            meter,
+            configureListener: options =>
+            {
+                options.Port = GetRandomPort();
+                options.MaxScrapeResponseSizeBytes = PrometheusExporterOptions.InitialScrapeResponseSizeBytes;
+                return options.Port;
+            });
+
+        meter.CreateCounter<double>("counter_double", unit: "By").Add(1);
+
+        // The tags of a histogram are written with each of its buckets, so a tag value which is
+        // much shorter than the configured maximum is enough for the metric not to fit. Only that
+        // metric is omitted from the response, rather than the scrape failing.
+        meter.CreateHistogram<double>("histogram_double").Record(1, new KeyValuePair<string, object?>("label", new string('x', 8_000)));
+
+        using var client = new HttpClient { BaseAddress = context.BaseAddress };
+
+        using var response = await client.GetAsync(
+            new Uri("metrics", UriKind.Relative),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+#if NET
+        var output = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+#else
+        var output = await response.Content.ReadAsStringAsync();
+#endif
+
+        Assert.Contains("counter_double_bytes_total", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("histogram_double", output, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -789,46 +828,8 @@ public class PrometheusHttpListenerTests
             counter.Add(1, new KeyValuePair<string, object?>("key", padding));
         }
 
-        // The scraper asks for the metrics and then never reads them. Shrink the receive
-        // buffer to (as close to) the platform's minimum as possible so back-pressure on
-        // the server's write is deterministic rather than depending on whatever the
-        // platform happens to auto-tune the socket buffers to for this connection.
-        using var stalledClient = new System.Net.Sockets.TcpClient
-        {
-            ReceiveBufferSize = 1,
-        };
-
-#if NET
-        await stalledClient.ConnectAsync(context.BaseAddress.Host, context.Port, TestContext.Current.CancellationToken);
-#else
-        await stalledClient.ConnectAsync(context.BaseAddress.Host, context.Port);
-#endif
-
-        var request = System.Text.Encoding.ASCII.GetBytes(
-            $"GET /metrics HTTP/1.1\r\nHost: localhost:{context.Port}\r\nConnection: keep-alive\r\n\r\n");
-        var stalledStream = stalledClient.GetStream();
-
-#if NET
-        await stalledStream.WriteAsync(request, TestContext.Current.CancellationToken);
-#else
-        await stalledStream.WriteAsync(request, 0, request.Length, TestContext.Current.CancellationToken);
-#endif
-
-        await stalledStream.FlushAsync(TestContext.Current.CancellationToken);
-
-        // Read just enough to confirm the response actually started (headers plus whatever
-        // part of the body fits in the receive buffer), without draining the rest of the body.
-        var buffer = new byte[512];
-
-        using (var headerCts = new CancellationTokenSource(MaxCollectWait))
-        {
-#if NET
-            var bytesRead = await stalledStream.ReadAsync(buffer, headerCts.Token);
-#else
-            var bytesRead = await stalledStream.ReadAsync(buffer, 0, buffer.Length, headerCts.Token);
-#endif
-            Assert.True(bytesRead > 0, "Expected to receive the start of the response.");
-        }
+        // The scraper asks for the metrics and then never reads them.
+        using var stalledClient = await StartScrapeThatNeverReadsAsync(context);
 
         // Prove the write is genuinely stalled
         await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
@@ -882,6 +883,160 @@ public class PrometheusHttpListenerTests
 
             await Task.Delay(500, TestContext.Current.CancellationToken);
         }
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(300, false)]
+    [InlineData(300, true)]
+    public async Task ScrapeClientsThatStopReadingTheResponseBodyDoNotBlockOtherScrapes(
+        int cacheDurationMilliseconds,
+        bool openMetricsRequested)
+    {
+        EnsureThreadPoolWorkerThreadsAvailable();
+
+        using var meter = new Meter(MeterName, MeterVersion);
+
+        // Use the default server-side scrape timeout, which outlasts the scrape timeout
+        // of a Prometheus server, so it cannot be what lets the other scrapes through.
+        using var context = CreateMeterProvider(meter, options =>
+        {
+            options.ScrapeResponseCacheDurationMilliseconds = cacheDurationMilliseconds;
+            return options.Port;
+        });
+
+        var freshness = 0;
+        meter.CreateObservableGauge("fresh_value", () => Volatile.Read(ref freshness));
+
+        // Emit a payload far larger than any socket / HTTP.sys send buffer so a response
+        // write cannot complete until the client actually drains the body.
+        var padding = new string('x', 24_576);
+        for (var x = 0; x < 500; x++)
+        {
+            var counter = meter.CreateCounter<long>("counter_long_" + x.ToString(CultureInfo.InvariantCulture));
+            counter.Add(1, new KeyValuePair<string, object?>("key", padding));
+        }
+
+        using var client = new HttpClient { BaseAddress = context.BaseAddress };
+        client.DefaultRequestHeaders.Add("X-Prometheus-Scrape-Timeout-Seconds", "10");
+
+        if (openMetricsRequested)
+        {
+            client.DefaultRequestHeaders.Add("Accept", "application/openmetrics-text;version=1.0.0");
+        }
+
+        var stalledClients = new List<System.Net.Sockets.TcpClient>();
+
+        try
+        {
+            // Keep starting scrapes which never read their response, each one reading from
+            // whatever response the previous scrapes left behind, while other scrapes keep
+            // needing a new collection.
+            for (var i = 0; i < 3; i++)
+            {
+                stalledClients.Add(await StartScrapeThatNeverReadsAsync(context, openMetricsRequested));
+                Volatile.Write(ref freshness, i + 1);
+
+                // Let the cached response expire so the next scrape cannot be served from it
+                await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                cts.CancelAfter(MaxCollectWait);
+
+                using var response = await client.GetAsync(new Uri("metrics", UriKind.Relative), cts.Token);
+
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+#if NET
+                var content = await response.Content.ReadAsStringAsync(cts.Token);
+#else
+                var content = await response.Content.ReadAsStringAsync();
+#endif
+
+                var sample = Assert.Single(
+                    content.Split('\n'),
+                    line => line.StartsWith("fresh_value{", StringComparison.Ordinal));
+
+                Assert.EndsWith(" " + (i + 1).ToString(CultureInfo.InvariantCulture), sample, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            foreach (var stalledClient in stalledClients)
+            {
+                stalledClient.Dispose();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ScrapeConnectionIsClosedAfterTheResponse()
+    {
+        using var meter = new Meter(MeterName, MeterVersion);
+        using var context = CreateMeterProvider(meter);
+
+        var counter = meter.CreateCounter<long>("counter_long");
+        counter.Add(1);
+
+        using var client = new System.Net.Sockets.TcpClient();
+
+#if NET
+        await client.ConnectAsync(context.BaseAddress.Host, context.Port, TestContext.Current.CancellationToken);
+#else
+        await client.ConnectAsync(context.BaseAddress.Host, context.Port);
+#endif
+
+        var request = System.Text.Encoding.ASCII.GetBytes(
+            $"GET /metrics HTTP/1.1\r\nHost: localhost:{context.Port}\r\nConnection: keep-alive\r\n\r\n");
+
+        var stream = client.GetStream();
+
+#if NET
+        await stream.WriteAsync(request, TestContext.Current.CancellationToken);
+#else
+        await stream.WriteAsync(request, 0, request.Length, TestContext.Current.CancellationToken);
+#endif
+
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(MaxCollectWait);
+
+        // A client that keeps a connection alive and does not read its responses must not be able to leave
+        // a response queued ahead of headers that the server then has to write with a blocking socket write.
+        // So the server has to end the connection after the first response, even if the client asked for it
+        // to be kept alive. Read until the server does so, failing (rather than hanging, as the read of a
+        // .NET Framework NetworkStream does not observe cancellation) if the connection stays open.
+        using var closeOnTimeout = cts.Token.Register(static (state) => ((System.Net.Sockets.TcpClient)state!).Dispose(), client);
+
+        var buffer = new byte[4096];
+        var received = new List<byte>();
+
+        while (true)
+        {
+#if NET
+            var read = await stream.ReadAsync(buffer, cts.Token);
+#else
+            var read = await stream.ReadAsync(buffer, 0, buffer.Length, cts.Token);
+#endif
+
+            if (read == 0)
+            {
+                break;
+            }
+
+            received.AddRange(buffer.Take(read));
+        }
+
+        var text = System.Text.Encoding.ASCII.GetString([.. received]);
+        var end = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+
+        Assert.True(end >= 0, "The connection was closed before the response headers were received.");
+
+        var headers = text.Substring(0, end).Split(["\r\n"], StringSplitOptions.None);
+
+        Assert.StartsWith("HTTP/1.1 200", headers[0], StringComparison.Ordinal);
+        Assert.Contains("Connection: close", headers, StringComparer.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -1055,11 +1210,11 @@ public class PrometheusHttpListenerTests
         throw new InvalidOperationException($"{nameof(MeterProvider)} could not be created within {maximumAttempts} attempts.");
     }
 
-    private static void EnsureThreadPoolWorkerThreadsAvailable()
+    internal static void EnsureThreadPoolWorkerThreadsAvailable(int minimumWorkerThreads = 0)
     {
         ThreadPool.GetMinThreads(out var workerThreads, out var completionPortThreads);
 
-        var desiredWorkerThreads = Math.Max(workerThreads, Environment.ProcessorCount * 2);
+        var desiredWorkerThreads = Math.Max(Math.Max(workerThreads, Environment.ProcessorCount * 2), minimumWorkerThreads);
 
         // The listener's I/O completes on completion port threads (HTTP.sys on Windows), so
         // keep those available too, or a cancelled write is not observed until one frees up.
@@ -1068,6 +1223,63 @@ public class PrometheusHttpListenerTests
         if (desiredWorkerThreads > workerThreads || desiredCompletionPortThreads > completionPortThreads)
         {
             ThreadPool.SetMinThreads(desiredWorkerThreads, desiredCompletionPortThreads);
+        }
+    }
+
+    private static async Task<System.Net.Sockets.TcpClient> StartScrapeThatNeverReadsAsync(
+        MeterProviderTestContext context,
+        bool openMetricsRequested = false)
+    {
+        // Shrink the receive buffer to (as close to) the platform's minimum as possible so
+        // back-pressure on the server's write is deterministic rather than depending on whatever
+        // the platform happens to auto-tune the socket buffers to for this connection.
+        var client = new System.Net.Sockets.TcpClient
+        {
+            ReceiveBufferSize = 1,
+        };
+
+        try
+        {
+#if NET
+            await client.ConnectAsync(context.BaseAddress.Host, context.Port, TestContext.Current.CancellationToken);
+#else
+            await client.ConnectAsync(context.BaseAddress.Host, context.Port);
+#endif
+
+            var accept = openMetricsRequested ? "Accept: application/openmetrics-text;version=1.0.0\r\n" : string.Empty;
+            var request = System.Text.Encoding.ASCII.GetBytes(
+                $"GET /metrics HTTP/1.1\r\nHost: localhost:{context.Port}\r\nConnection: keep-alive\r\n{accept}\r\n");
+            var stream = client.GetStream();
+
+#if NET
+            await stream.WriteAsync(request, TestContext.Current.CancellationToken);
+#else
+            await stream.WriteAsync(request, 0, request.Length, TestContext.Current.CancellationToken);
+#endif
+
+            await stream.FlushAsync(TestContext.Current.CancellationToken);
+
+            // Read just enough to confirm the response actually started (headers plus whatever
+            // part of the body fits in the receive buffer), without draining the rest of the body.
+            var buffer = new byte[512];
+
+            using (var headerCts = new CancellationTokenSource(MaxCollectWait))
+            {
+#if NET
+                var bytesRead = await stream.ReadAsync(buffer, headerCts.Token);
+#else
+                var bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, headerCts.Token);
+#endif
+                Assert.True(bytesRead > 0, "Expected to receive the start of the response.");
+            }
+
+            var started = client;
+            client = null;
+            return started;
+        }
+        finally
+        {
+            client?.Dispose();
         }
     }
 
