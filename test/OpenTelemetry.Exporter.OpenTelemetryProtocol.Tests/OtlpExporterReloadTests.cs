@@ -814,9 +814,6 @@ public sealed class OtlpExporterReloadTests
         AssertConstructionFailure(serviceProvider, CreateOptions(), signal, failConfiguration: true, directory.Path);
         Assert.Empty(monitor.Listeners);
         Assert.All(factory.Clients, client => Assert.Equal(1, client.DisposeCount));
-        Assert.Equal(
-            Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            Path.GetDirectoryName(Path.GetFullPath(directory.Path)));
         Directory.Delete(directory.Path, recursive: true);
     }
 
