@@ -33,7 +33,7 @@ Notes](../../RELEASENOTES.md).
 
 * Fixed key/value lists inside arrays being exported as .NET type names
   instead of structured OTLP maps.
-  ([#NNNN](https://github.com/open-telemetry/opentelemetry-dotnet/pull/NNNN))
+  ([#8238](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8238))
 
 ## 1.22.0-rc.1
 
