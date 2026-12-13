@@ -271,6 +271,18 @@ internal abstract class TagWriter<TTagState, TArrayState>
 
     protected abstract void WriteKvListTag(ref TTagState state, string key, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength);
 
+    protected virtual void WriteNestedObjectEntries(
+        ref TArrayState arrayState,
+        IEnumerable<KeyValuePair<string, object?>> entries,
+        int? tagValueMaxLength)
+    {
+        foreach (var kvp in entries)
+        {
+            this.arrayWriter.WriteNestedObjectPropertyName(ref arrayState, kvp.Key);
+            this.WriteArrayItem(ref arrayState, kvp.Value, tagValueMaxLength);
+        }
+    }
+
     protected abstract void OnUnsupportedTagDropped(
         string tagKey,
         string tagValueTypeFullName);
@@ -595,9 +607,8 @@ internal abstract class TagWriter<TTagState, TArrayState>
                 break;
 
             // A nested byte array, array or map is only written as a native nested value when
-            // the array writer supports embedding one (currently the JSON-based writers); when
-            // it is not supported, or the nesting limit below has been reached, the "when"
-            // clause is false and the switch falls through to the string-converted default.
+            // the array writer supports embedding one. Unsupported values and values beyond
+            // the nesting limit fall through to the string-converted default.
             // The exact type check is needed because the runtime also allows a sbyte[] to match byte[].
             // Maps are matched before arrays so that an array of key/value pairs is written as a map.
             case byte[] byteArray when byteArray.GetType() == typeof(byte[]) && this.arrayWriter.TryWriteByteArrayValue(ref arrayState, byteArray):
@@ -676,18 +687,16 @@ internal abstract class TagWriter<TTagState, TArrayState>
             throw new ArgumentException("The map has too many entries to be written.");
         }
 
-        recursionDepth++;
+        // A nested tag write can reset the depth when its buffer fills. Restore the
+        // enclosing depth before the array writer retries with a larger buffer.
+        var previousDepth = recursionDepth++;
         try
         {
-            foreach (var kvp in entries)
-            {
-                this.arrayWriter.WriteNestedObjectPropertyName(ref arrayState, kvp.Key);
-                this.WriteArrayItem(ref arrayState, kvp.Value, tagValueMaxLength);
-            }
+            this.WriteNestedObjectEntries(ref arrayState, entries, tagValueMaxLength);
         }
         finally
         {
-            recursionDepth--;
+            recursionDepth = previousDepth;
         }
 
         this.arrayWriter.EndNestedObjectValue(ref arrayState);

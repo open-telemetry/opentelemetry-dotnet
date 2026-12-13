@@ -23,8 +23,7 @@ internal abstract class ArrayTagWriter<TArrayState>
 
     public abstract void WriteStringValue(ref TArrayState state, ReadOnlySpan<char> value);
 
-    // Byte arrays and nested arrays/maps are only supported by writers that can embed an
-    // arbitrarily-nested value as an array element (currently the JSON-based writers); the
+    // Writers opt in to byte arrays, nested arrays and nested maps independently. The
     // default implementations report "not supported" so that TagWriter falls back to writing
     // a string representation of the value instead.
     public virtual bool TryWriteByteArrayValue(ref TArrayState state, ReadOnlySpan<byte> value) => false;

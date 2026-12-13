@@ -31,6 +31,10 @@ Notes](../../RELEASENOTES.md).
   and redacts malformed retry metadata in diagnostic warnings.
   ([#8215](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8215))
 
+* Fixed key/value lists inside arrays being exported as .NET type names
+  instead of structured OTLP maps.
+  ([#NNNN](https://github.com/open-telemetry/opentelemetry-dotnet/pull/NNNN))
+
 ## 1.22.0-rc.1
 
 Released 2026-Dec-02

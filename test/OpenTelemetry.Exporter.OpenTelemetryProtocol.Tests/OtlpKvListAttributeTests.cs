@@ -35,6 +35,53 @@ public sealed class OtlpKvListAttributeTests : IDisposable
     }
 
     [Fact]
+    public void ArrayKvListInsideMapPreservesTypedFieldsAndLimits()
+    {
+        KeyValuePair<string, object?>[] item = [new("id", 1), new("id", 42), new("name", "longer"), new("ok", true)];
+        var report = new Dictionary<string, object?> { ["items"] = new object[] { item } };
+        var state = new ProtobufOtlpTagWriter.OtlpTagWriterState { Buffer = new byte[4096] };
+
+        Assert.True(ProtobufOtlpTagWriter.Instance.TryWriteTag(ref state, "report", report, tagValueMaxLength: 4));
+        var attribute = OtlpCommon.KeyValue.Parser.ParseFrom(state.Buffer, 0, state.WritePosition);
+        var items = Assert.Single(attribute.Value.KvlistValue.Values);
+        var entry = Assert.Single(items.Value.ArrayValue.Values);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, entry.ValueCase);
+        var fields = entry.KvlistValue.Values;
+        Assert.Equal(3, fields.Count);
+        Assert.Equal(42, fields[0].Value.IntValue);
+        Assert.Equal("long", fields[1].Value.StringValue);
+        Assert.True(fields[2].Value.BoolValue);
+    }
+
+    [Fact]
+    public void ArrayKvListRespectsDepthAfterBufferGrowth()
+    {
+        // The nested map exceeds the initial 2 KiB array buffer and forces a retry.
+        var item = new Dictionary<string, object?>
+        {
+            ["nested"] = new Dictionary<string, object?> { ["large"] = new string('x', 2500) },
+            ["self"] = SelfReferencingKvList(),
+        };
+
+        Assert.True(TryTransformTag(new("items", new object[] { item }), out var attribute));
+        var value = Assert.Single(attribute.Value.ArrayValue.Values);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, value.ValueCase);
+        Assert.Equal(2500, value.KvlistValue.Values[0].Value.KvlistValue.Values[0].Value.StringValue.Length);
+        var nested = value.KvlistValue.Values[1].Value;
+        var atLimit = nested.KvlistValue.Values[1].Value;
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.StringValue, atLimit.KvlistValue.Values[1].Value.ValueCase);
+    }
+
+    [Fact]
+    public void OversizedKvListInArrayTruncatesTheArray()
+    {
+        var item = new Dictionary<string, object?> { ["large"] = new string('x', 2 * 1024 * 1024) };
+
+        Assert.True(TryTransformTag(new("items", new object[] { item }), out var attribute));
+        Assert.Equal("TRUNCATED", attribute.Value.StringValue);
+    }
+
+    [Fact]
     public void EmptyKvList()
     {
         var kvList = new List<KeyValuePair<string, object?>>();

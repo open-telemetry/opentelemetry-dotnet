@@ -435,6 +435,42 @@ public class OtlpLogExporterTests
     }
 
     [Fact]
+    public void OtlpLogRecordPreservesKvListsInsideArrays()
+    {
+        KeyValuePair<string, object?>[] item = [new("id", 42)];
+        object[] items =
+        [
+            "before",
+            item,
+            new Dictionary<string, string> { ["name"] = "value" },
+            new Dictionary<string, object?>(),
+            "after",
+        ];
+        var record = new LogRecord
+        {
+            Attributes = [new("single", item), new("items", items)],
+        };
+
+        var log = ToOtlpLogs(DefaultSdkLimitOptions, new ExperimentalOptions(), record);
+
+        Assert.NotNull(log);
+        var single = TryGetAttribute(log, "single");
+        var array = TryGetAttribute(log, "items");
+        Assert.NotNull(single);
+        Assert.NotNull(array);
+        Assert.Equal(ValueOneofCase.KvlistValue, single.Value.ValueCase);
+        var values = array.Value.ArrayValue.Values;
+        Assert.Equal(5, values.Count);
+        Assert.Equal("before", values[0].StringValue);
+        Assert.Equal(single.Value, values[1]);
+        var name = Assert.Single(values[2].KvlistValue.Values);
+        Assert.Equal("name", name.Key);
+        Assert.Equal("value", name.Value.StringValue);
+        Assert.Empty(values[3].KvlistValue.Values);
+        Assert.Equal("after", values[4].StringValue);
+    }
+
+    [Fact]
     public void OtlpLogRecordSerializationDoesNotEnumerateAttributes()
     {
         var logRecord = new LogRecord
