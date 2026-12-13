@@ -18,6 +18,10 @@ namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Tests;
 
 public sealed class ReloadableExportClientTests
 {
+    // Sends which are blocked until they are canceled or released must not end
+    // at a deadline instead when the tests run slowly.
+    private static readonly DateTime NoDeadline = DateTime.MaxValue;
+
     [Fact]
     public async Task ShutdownDuringInitialLogClientCreationCancelsTheSend()
     {
@@ -39,7 +43,7 @@ public sealed class ReloadableExportClientTests
         var options = new OtlpExporterOptions { Protocol = OtlpExportProtocol.HttpProtobuf };
         Assert.True(options.TryEnableIHttpClientFactoryIntegration(serviceProvider, OtlpExporterHttpClientNames.LogExporter));
         using var client = ReloadableExportClient.Create(options, serviceProvider, "logs", OtlpSignalType.Logs, false, true);
-        var send = Task.Run(() => client.SendExportRequest([], 0, DateTime.UtcNow.AddSeconds(30), cancellationToken), cancellationToken);
+        var send = Task.Run(() => client.SendExportRequest([], 0, NoDeadline, cancellationToken), cancellationToken);
         try
         {
             Assert.True(entered.Wait(TimeSpan.FromSeconds(10), cancellationToken));
@@ -135,14 +139,20 @@ public sealed class ReloadableExportClientTests
             {
                 if (generation > 0)
                 {
+                    // A client is only replaced when one of its settings changes.
+                    configuration["Endpoint"] = $"http://localhost:4318/{generation}";
                     configuration.Reload();
                 }
 
-                sends.Add(Task.Run(
-                    () => Assert.ThrowsAny<OperationCanceledException>(() => client.SendExportRequest([], 0, DateTime.UtcNow.AddSeconds(30), cancellationToken)),
-                    cancellationToken));
-                Assert.True(await entered.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(true));
+                sends.Add(Task.Factory.StartNew(
+                    () => Assert.ThrowsAny<OperationCanceledException>(() => client.SendExportRequest([], 0, NoDeadline, cancellationToken)),
+                    cancellationToken,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default));
+                Assert.True(await entered.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(true));
             }
+
+            Assert.Equal(generations, httpClients.Count);
 
             if (previousClientDisposed)
             {
@@ -191,10 +201,10 @@ public sealed class ReloadableExportClientTests
         using var first = CreateClient(serviceProvider, httpClient);
         using var second = CreateClient(serviceProvider, httpClient);
         var firstSend = Task.Run(
-            () => Assert.ThrowsAny<OperationCanceledException>(() => first.SendExportRequest([], 0, DateTime.UtcNow.AddSeconds(30), cancellationToken)),
+            () => Assert.ThrowsAny<OperationCanceledException>(() => first.SendExportRequest([], 0, NoDeadline, cancellationToken)),
             cancellationToken);
         var secondSend = Task.Run(
-            () => second.SendExportRequest([], 0, DateTime.UtcNow.AddSeconds(30), cancellationToken),
+            () => second.SendExportRequest([], 0, NoDeadline, cancellationToken),
             cancellationToken);
         try
         {
@@ -326,7 +336,7 @@ public sealed class ReloadableExportClientTests
             await Task.WhenAll(sends).ConfigureAwait(true);
         }
 
-        ExportClientResponse Send() => client.SendExportRequest([], 0, DateTime.UtcNow.AddSeconds(30), cancellationToken);
+        ExportClientResponse Send() => client.SendExportRequest([], 0, NoDeadline, cancellationToken);
     }
 
     [Theory]
@@ -598,6 +608,7 @@ public sealed class ReloadableExportClientTests
         internal TrackingHttpClient(HttpMessageHandler handler)
             : base(handler, disposeHandler: false)
         {
+            this.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
         }
 
         internal int DisposeCount => Volatile.Read(ref this.disposeCount);
