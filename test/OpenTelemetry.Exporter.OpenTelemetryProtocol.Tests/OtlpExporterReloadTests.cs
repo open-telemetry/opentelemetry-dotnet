@@ -335,6 +335,10 @@ public sealed class OtlpExporterReloadTests
         {
             ["Endpoint"] = "http://localhost:4318/first",
             ["Protocol"] = "HttpProtobuf",
+
+            // The first export is blocked until the reload has completed, which
+            // must not be limited by the default timeout on a slow machine.
+            ["TimeoutMilliseconds"] = "120000",
         }).Build();
         var requests = new ConcurrentQueue<(Uri Uri, string Header)>();
         using var entered = new ManualResetEventSlim();
@@ -349,21 +353,28 @@ public sealed class OtlpExporterReloadTests
         using var serviceProvider = services.BuildServiceProvider();
         var provider = serviceProvider.GetRequiredService<TracerProvider>();
         using var source = new ActivitySource(new ActivitySourceOptions("reload-race-test"));
-        var firstExport = Task.Run(() =>
-        {
-            using (source.StartActivity("first"))
-            {
-            }
 
-            return provider.ForceFlush();
-        });
+        // Dedicated threads keep the test independent of how quickly the thread
+        // pool grows while the export blocks some of its threads.
+        var firstExport = Task.Factory.StartNew(
+            () =>
+            {
+                using (source.StartActivity("first"))
+                {
+                }
+
+                return provider.ForceFlush();
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
 
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
             configuration["Endpoint"] = "http://localhost:4318/second";
-            var reload = Task.Run(configuration.Reload, TestContext.Current.CancellationToken);
-            Assert.Same(reload, await Task.WhenAny(reload, Task.Delay(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken)).ConfigureAwait(true));
+            var reload = Task.Factory.StartNew(configuration.Reload, TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Assert.Same(reload, await Task.WhenAny(reload, Task.Delay(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken)).ConfigureAwait(true));
             await reload.ConfigureAwait(true);
         }
         finally

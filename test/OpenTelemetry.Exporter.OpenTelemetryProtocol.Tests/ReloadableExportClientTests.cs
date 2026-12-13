@@ -394,11 +394,13 @@ public sealed class ReloadableExportClientTests
             usesHttpClientFactory);
         Assert.Equal(1, factoryCalls);
         configuration["Endpoint"] = "http://localhost:4318/replacement";
-        var reload = Task.Run(configuration.Reload, cancellationToken);
+
+        // A dedicated thread keeps the test independent of how quickly the thread pool grows.
+        var reload = Task.Factory.StartNew(configuration.Reload, cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10), cancellationToken));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(30), cancellationToken));
             if (dispose)
             {
                 client.Dispose();
