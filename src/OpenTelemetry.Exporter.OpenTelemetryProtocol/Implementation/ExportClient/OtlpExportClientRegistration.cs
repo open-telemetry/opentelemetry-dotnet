@@ -1,6 +1,9 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+#if NETFRAMEWORK
+using System.Net.Http;
+#endif
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -18,6 +21,7 @@ internal sealed class OtlpExportClientRegistration : IDisposable
     private readonly OtlpSignalType signalType;
     private readonly OtlpExportProtocol protocol;
     private readonly Action<OtlpExporterOptions>? configureOnReload;
+    private ClientSettings settings;
     private IDisposable? optionsSubscription;
     private IDisposable? builderOptionsSubscription;
     private Action? reloadClient;
@@ -70,12 +74,20 @@ internal sealed class OtlpExportClientRegistration : IDisposable
     internal (IExportClient Client, bool OwnsHttpClient, double TimeoutMilliseconds) CreateInitialClient(
         OtlpExporterOptions options,
         bool usesHttpClientFactory)
-        => this.CreateClient(
+    {
+        // The IHttpClientFactory integration has already replaced the default
+        // factory here, while the options read on reload still have it.
+        this.settings = new ClientSettings(options, usesDefaultHttpClientFactory: usesHttpClientFactory);
+        return this.CreateClient(
             options,
             usesHttpClientFactory,
             deferCreation: usesHttpClientFactory && this.signalType == OtlpSignalType.Logs);
+    }
 
-    internal (IExportClient Client, bool OwnsHttpClient, double TimeoutMilliseconds) CreateExportClient()
+    // Returns null when no setting used to create the client has changed, as
+    // the change token of a configuration section fires for any change to the
+    // configuration it belongs to.
+    internal (IExportClient Client, bool OwnsHttpClient, double TimeoutMilliseconds)? CreateExportClient()
     {
         var options = this.GetOptions();
         this.configureOnReload?.Invoke(options);
@@ -86,8 +98,16 @@ internal sealed class OtlpExportClientRegistration : IDisposable
             options.Protocol = this.protocol;
         }
 
+        var settings = new ClientSettings(options, usesDefaultHttpClientFactory: false);
+        if (settings == this.settings)
+        {
+            return null;
+        }
+
         var usesHttpClientFactory = options.TryEnableIHttpClientFactoryIntegration(this.serviceProvider, this.httpClientName);
-        return this.CreateClient(options, usesHttpClientFactory, deferCreation: false);
+        var client = this.CreateClient(options, usesHttpClientFactory, deferCreation: false);
+        this.settings = settings;
+        return client;
     }
 
     private (IExportClient Client, bool OwnsHttpClient, double TimeoutMilliseconds) CreateClient(
@@ -151,5 +171,59 @@ internal sealed class OtlpExportClientRegistration : IDisposable
         };
 
         return signalOptions.Copy().ApplyDefaults(builderOptions.DefaultOptionsInstance);
+    }
+
+    // The settings an export client and its HttpClient are created from.
+    private readonly record struct ClientSettings
+    {
+        public ClientSettings(OtlpExporterOptions options, bool usesDefaultHttpClientFactory)
+        {
+            // Uri equality ignores user information, so compare the strings.
+            this.Endpoint = options.Endpoint.OriginalString;
+            this.AppendSignalPathToEndpoint = options.AppendSignalPathToEndpoint;
+            this.Headers = options.Headers;
+            this.UserAgentProductIdentifier = options.UserAgentProductIdentifier;
+            this.TimeoutMilliseconds = options.TimeoutMilliseconds;
+            this.Compression = options.Compression;
+            this.MaxResponseSizeBytes = options.MaxResponseSizeBytes;
+
+            // The default factory is a new delegate for each options instance, so
+            // only a factory configured by the user is compared by delegate.
+            var isDefaultFactory = usesDefaultHttpClientFactory
+                || ReferenceEquals(options.HttpClientFactory, options.DefaultHttpClientFactory);
+            this.HttpClientFactory = isDefaultFactory ? null : options.HttpClientFactory;
+#if NET
+            this.CaCertificatePath = options.MtlsOptions?.CaCertificatePath;
+            this.ClientCertificatePath = options.MtlsOptions?.ClientCertificatePath;
+            this.ClientKeyPath = options.MtlsOptions?.ClientKeyPath;
+            this.EnableCertificateChainValidation = options.MtlsOptions?.EnableCertificateChainValidation ?? true;
+#endif
+        }
+
+        public string Endpoint { get; }
+
+        public bool AppendSignalPathToEndpoint { get; }
+
+        public string? Headers { get; }
+
+        public string? UserAgentProductIdentifier { get; }
+
+        public int TimeoutMilliseconds { get; }
+
+        public OtlpExportCompression Compression { get; }
+
+        public int MaxResponseSizeBytes { get; }
+
+        public Func<HttpClient>? HttpClientFactory { get; }
+#if NET
+
+        public string? CaCertificatePath { get; }
+
+        public string? ClientCertificatePath { get; }
+
+        public string? ClientKeyPath { get; }
+
+        public bool EnableCertificateChainValidation { get; }
+#endif
     }
 }

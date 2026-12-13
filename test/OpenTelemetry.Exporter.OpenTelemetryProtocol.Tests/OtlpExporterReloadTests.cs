@@ -75,7 +75,13 @@ public sealed class OtlpExporterReloadTests
                 Assert.True(logs.ForceFlush());
             }
 
+            var initialClients = factory.Clients.Count;
             configuration.Reload();
+            Assert.Equal(initialClients, factory.Clients.Count);
+
+            configuration["Endpoint"] = "http://localhost:4318/first";
+            configuration.Reload();
+            configuration["Endpoint"] = "http://localhost:4318/second";
             configuration.Reload();
             if (log != null)
             {
@@ -97,6 +103,60 @@ public sealed class OtlpExporterReloadTests
                     Assert.Equal(3, factory.Names.Count(actual => actual == name));
                 }
             }
+        }
+        finally
+        {
+            foreach (var client in factory.Clients)
+            {
+                client.Dispose();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("Unrelated:Key", "changed", false)]
+    [InlineData("Otlp:Protocol", "HttpProtobuf", false)]
+    [InlineData("Otlp:Endpoint", "http://localhost:4318/changed", true)]
+    [InlineData("Otlp:Endpoint", "http://user:secret@localhost:4318", true)]
+    [InlineData("Otlp:Headers", "key=changed", true)]
+    [InlineData("Otlp:TimeoutMilliseconds", "1234", true)]
+    [InlineData("Otlp:Compression", "GZip", true)]
+    public void ReloadCreatesClientOnlyWhenClientSettingsChange(string key, string value, bool expectNewClient)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Otlp:Protocol"] = "HttpProtobuf",
+            ["Otlp:Endpoint"] = "http://localhost:4318",
+            ["Otlp:Headers"] = "key=value",
+            ["Unrelated:Key"] = "value",
+        }).Build();
+        var factory = new TrackingHttpClientFactory();
+        var services = new ServiceCollection();
+        services.AddSingleton<IHttpClientFactory>(factory);
+        services.Configure<OtlpExporterOptions>("reload", configuration.GetSection("Otlp"));
+        services.AddOpenTelemetry().WithTracing(tracing => tracing.AddOtlpExporter("reload", configure: null));
+
+        try
+        {
+            using (var serviceProvider = services.BuildServiceProvider())
+            {
+                serviceProvider.GetRequiredService<TracerProvider>();
+                var initialClient = Assert.Single(factory.Clients);
+
+                // The change token of a section is the one of the whole configuration.
+                configuration.Reload();
+                Assert.Same(initialClient, Assert.Single(factory.Clients));
+
+                configuration[key] = value;
+                configuration.Reload();
+                Assert.Equal(expectNewClient ? 2 : 1, factory.Clients.Count);
+                Assert.Equal(expectNewClient ? 1 : 0, initialClient.DisposeCount);
+
+                configuration.Reload();
+                Assert.Equal(expectNewClient ? 2 : 1, factory.Clients.Count);
+            }
+
+            Assert.All(factory.Clients, client => Assert.Equal(1, client.DisposeCount));
         }
         finally
         {

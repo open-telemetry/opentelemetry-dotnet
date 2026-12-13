@@ -31,11 +31,13 @@ Notes](../../RELEASENOTES.md).
   and redacts malformed retry metadata in diagnostic warnings.
   ([#8215](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8215))
 
-* Reload OTLP export clients when named exporter options or `UseOtlpExporter`
-  configuration changes, without recreating providers. Protocol, maximum request
-  size, experimental/retry settings, processor/batch options, and metric reader
-  options remain fixed for the lifetime of each exporter or pipeline. Shutdown
-  cancels only that exporter's requests on caller-provided HTTP clients. See
+* Reload OTLP export clients when the client settings of named exporter options
+  or `UseOtlpExporter` configuration change, without recreating providers.
+  Changes which leave these settings unchanged do not create a new
+  `HttpClient`. Protocol, maximum request size, experimental/retry settings,
+  processor/batch options, and metric reader options remain fixed for the
+  lifetime of each exporter or pipeline. Shutdown cancels only that exporter's
+  requests on caller-provided HTTP clients. See
   [reloading named exporter configuration](README.md#reloading-named-exporter-configuration).
   ([#7842](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7842))
 

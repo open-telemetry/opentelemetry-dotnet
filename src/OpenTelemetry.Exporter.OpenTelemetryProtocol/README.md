@@ -329,11 +329,15 @@ appBuilder.Services.AddOptions<OtlpExporterOptions>()
 ### Reloading named exporter configuration
 
 Named `AddOtlpExporter` registrations on provider builders and `UseOtlpExporter`
-observe their options monitors. Configuration changes rebuild export clients
-without recreating the providers. Client settings such as endpoint, headers,
-timeout, compression, response-size limit, HTTP client factory, and TLS options
-are read again when a client is replaced. Invalid client configuration retains
-the previous client and emits a warning identifying the signal and options name.
+observe their options monitors. When the endpoint, headers, user agent
+product identifier, timeout, compression, response-size limit, HTTP client
+factory, or TLS certificate paths change, the export client and its `HttpClient`
+are rebuilt without recreating the providers. Change notifications which leave
+these settings unchanged, such as a change to an unrelated part of the
+configuration the options are bound to, do not rebuild anything. Replacing a
+certificate file without changing its path is therefore not detected. Invalid
+client configuration retains the previous client and emits a warning
+identifying the signal and options name.
 
 The following settings remain fixed for the lifetime of each exporter or pipeline:
 

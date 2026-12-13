@@ -393,6 +393,7 @@ public sealed class ReloadableExportClientTests
             useOtlpExporter: false,
             usesHttpClientFactory);
         Assert.Equal(1, factoryCalls);
+        configuration["Endpoint"] = "http://localhost:4318/replacement";
         var reload = Task.Run(configuration.Reload, cancellationToken);
 
         try
@@ -470,11 +471,14 @@ public sealed class ReloadableExportClientTests
             {
                 copy.Headers += $",signal={signal}";
                 copy.BatchExportProcessorOptions.ScheduledDelayMilliseconds++;
+
+                // A client is only created again when one of its settings changes.
+                copy.TimeoutMilliseconds = 1000 + snapshots.Count;
                 snapshots.Add(copy);
             });
             for (var generation = 0; generation < 2; generation++)
             {
-                var created = registration.CreateExportClient();
+                var created = registration.CreateExportClient()!.Value;
                 Assert.False(created.OwnsHttpClient);
                 Assert.Equal($"test=common,signal={signal}", snapshots[generation].Headers);
                 Assert.Equal(options.BatchExportProcessorOptions.ScheduledDelayMilliseconds + 1, snapshots[generation].BatchExportProcessorOptions.ScheduledDelayMilliseconds);
@@ -539,6 +543,7 @@ public sealed class ReloadableExportClientTests
             usesHttpClientFactory: false);
         Assert.Equal(1, factoryCalls);
 
+        builderOptions.TracingOptionsInstance.Headers = "key=changed";
         if (builderChange)
         {
             builderMonitor.Notify(changedName);

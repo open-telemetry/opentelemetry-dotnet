@@ -1,27 +1,32 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using OpenTelemetry.Internal;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient;
 
+// Sends each request with the current export client and replaces that client
+// when the options it was created from change. A replaced client is released
+// once the requests already using it have completed.
 internal sealed class ReloadableExportClient : IExportClient, IDisposable
 {
-    private readonly Lock stateLock = new();
-    private readonly Lock reloadGate = new();
+    // Serializes reloads so that the latest options are always applied last.
+    // Neither sending nor shutting down takes this lock.
+    private readonly Lock reloadLock = new();
     private readonly OtlpExportClientRegistration registration;
-#pragma warning disable CA2213 // Disposed in ReleaseCancellationReference after shutdown and all sends finish.
-    private readonly CancellationTokenSource shutdownCancellation = new();
-#pragma warning restore CA2213
-    private ClientState current;
 
-    // The initial reference keeps cancellation alive until Shutdown finishes canceling callbacks.
-    private int cancellationReferences = 1;
+    // Cancels the requests of this exporter, but not those of other users of a
+    // caller-provided HttpClient. It is never disposed of as no timer or wait
+    // handle is ever created for it, and requests may still be using its token.
+#pragma warning disable CA2213 // Disposable fields should be disposed
+    private readonly CancellationTokenSource shutdownCancellation = new();
+#pragma warning restore CA2213 // Disposable fields should be disposed
+
+    // Null once shut down.
+    private ClientState? current;
     private double timeoutMilliseconds;
-    private bool stopped;
-    private bool disposed;
+    private int disposed;
 
     private ReloadableExportClient(
         OtlpExportClientRegistration registration,
@@ -40,27 +45,16 @@ internal sealed class ReloadableExportClient : IExportClient, IDisposable
         DateTime deadlineUtc,
         CancellationToken cancellationToken = default)
     {
-        ClientState selected;
-        lock (this.stateLock)
-        {
 #if NET
-            ObjectDisposedException.ThrowIf(this.disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref this.disposed) != 0, this);
 #else
-            if (this.disposed)
-            {
-                throw new ObjectDisposedException(nameof(ReloadableExportClient));
-            }
+        if (Volatile.Read(ref this.disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(ReloadableExportClient));
+        }
 #endif
 
-            if (this.stopped)
-            {
-                throw new InvalidOperationException("The export client has been shut down.");
-            }
-
-            selected = this.current;
-            selected.AddReference();
-            this.cancellationReferences++;
-        }
+        var state = this.AcquireCurrent();
 
         try
         {
@@ -68,7 +62,7 @@ internal sealed class ReloadableExportClient : IExportClient, IDisposable
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, this.shutdownCancellation.Token)
                 : null;
 
-            return selected.Client.SendExportRequest(
+            return state.Client.SendExportRequest(
                 buffer,
                 contentLength,
                 deadlineUtc,
@@ -76,28 +70,18 @@ internal sealed class ReloadableExportClient : IExportClient, IDisposable
         }
         finally
         {
-            try
-            {
-                selected.ReleaseReference();
-            }
-            finally
-            {
-                this.ReleaseCancellationReference();
-            }
+            state.Release();
         }
     }
 
     public bool Shutdown(int timeoutMilliseconds)
     {
         Guard.ThrowIfInvalidTimeout(timeoutMilliseconds);
-        lock (this.stateLock)
-        {
-            if (this.stopped)
-            {
-                return true;
-            }
 
-            this.stopped = true;
+        var last = Interlocked.Exchange(ref this.current, null);
+        if (last is null)
+        {
+            return true;
         }
 
         ExceptionDispatchInfo? failure = null;
@@ -119,18 +103,7 @@ internal sealed class ReloadableExportClient : IExportClient, IDisposable
             failure ??= ExceptionDispatchInfo.Capture(ex);
         }
 
-        try
-        {
-            this.current.ReleaseReference();
-        }
-        catch (Exception ex)
-        {
-            failure ??= ExceptionDispatchInfo.Capture(ex);
-        }
-        finally
-        {
-            this.ReleaseCancellationReference();
-        }
+        last.Release();
 
         failure?.Throw();
         return true;
@@ -138,17 +111,10 @@ internal sealed class ReloadableExportClient : IExportClient, IDisposable
 
     public void Dispose()
     {
-        lock (this.stateLock)
+        if (Interlocked.Exchange(ref this.disposed, 1) == 0)
         {
-            if (this.disposed)
-            {
-                return;
-            }
-
-            this.disposed = true;
+            this.Shutdown(Timeout.Infinite);
         }
-
-        this.Shutdown(Timeout.Infinite);
     }
 
     internal static ReloadableExportClient Create(
@@ -182,36 +148,51 @@ internal sealed class ReloadableExportClient : IExportClient, IDisposable
         }
     }
 
+    private ClientState AcquireCurrent()
+    {
+        while (true)
+        {
+            var state = Volatile.Read(ref this.current)
+                ?? throw new InvalidOperationException("The export client has been shut down.");
+
+            if (state.TryAddReference())
+            {
+                return state;
+            }
+
+            // The client was replaced and released after it was read.
+        }
+    }
+
     private void Reload()
     {
-        lock (this.reloadGate)
+        lock (this.reloadLock)
         {
-            lock (this.stateLock)
+            var previous = Volatile.Read(ref this.current);
+            if (previous is null)
             {
-                if (this.stopped)
-                {
-                    return;
-                }
+                return;
             }
 
             try
             {
-                var replacement = this.registration.CreateExportClient();
-
-                var next = new ClientState(replacement.Client, replacement.OwnsHttpClient);
-                ClientState? old = null;
-
-                lock (this.stateLock)
+                if (this.registration.CreateExportClient() is not { } replacement)
                 {
-                    if (!this.stopped)
-                    {
-                        old = this.current;
-                        this.current = next;
-                        Volatile.Write(ref this.timeoutMilliseconds, replacement.TimeoutMilliseconds);
-                    }
+                    return;
                 }
 
-                (old ?? next).ReleaseReference();
+                var next = new ClientState(replacement.Client, replacement.OwnsHttpClient);
+
+                // Only reloads, which hold the lock, and Shutdown change the
+                // client, so this fails only if it was shut down meanwhile.
+                if (Interlocked.CompareExchange(ref this.current, next, previous) != previous)
+                {
+                    next.Release();
+                    return;
+                }
+
+                Volatile.Write(ref this.timeoutMilliseconds, replacement.TimeoutMilliseconds);
+                previous.Release();
             }
             catch (Exception ex)
             {
@@ -223,57 +204,45 @@ internal sealed class ReloadableExportClient : IExportClient, IDisposable
         }
     }
 
-    private void ReleaseCancellationReference()
-    {
-        bool release;
-        lock (this.stateLock)
-        {
-            release = --this.cancellationReferences == 0;
-        }
-
-        if (release)
-        {
-            this.shutdownCancellation.Dispose();
-        }
-    }
-
+    // An export client with a count of the exporter's reference to it and of
+    // the requests using it. The HttpClient is disposed of when it reaches zero.
     private sealed class ClientState(IExportClient client, bool ownsHttpClient)
     {
-        private readonly Lock sendLock = new();
-        private readonly bool ownsHttpClient = ownsHttpClient;
-
-        // One reference belongs to the exporter until this client is replaced or shut down.
         private int references = 1;
 
         internal IExportClient Client { get; } = client;
 
-        internal void AddReference()
+        internal bool TryAddReference()
         {
-            lock (this.sendLock)
+            var count = Volatile.Read(ref this.references);
+            while (count > 0)
             {
-                Debug.Assert(this.references > 0, "The current client must still be alive.");
-                this.references++;
+                var observed = Interlocked.CompareExchange(ref this.references, count + 1, count);
+                if (observed == count)
+                {
+                    return true;
+                }
+
+                count = observed;
             }
+
+            return false;
         }
 
-        internal void ReleaseReference()
+        internal void Release()
         {
-            bool release;
-            lock (this.sendLock)
+            if (Interlocked.Decrement(ref this.references) != 0 || !ownsHttpClient)
             {
-                release = --this.references == 0;
+                return;
             }
 
-            if (release && this.ownsHttpClient)
+            if (this.Client is OtlpExportClient exportClient)
             {
-                if (this.Client is OtlpExportClient exportClient)
-                {
-                    exportClient.HttpClient.Dispose();
-                }
-                else if (this.Client is LazyExportClient lazyClient)
-                {
-                    lazyClient.DisposeHttpClient();
-                }
+                exportClient.HttpClient.Dispose();
+            }
+            else if (this.Client is LazyExportClient lazyClient)
+            {
+                lazyClient.DisposeHttpClient();
             }
         }
     }
