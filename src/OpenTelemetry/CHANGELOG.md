@@ -6,6 +6,10 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0-rc.2
+
+Released 2026-Dec-14
+
 * Fixed `BatchActivityExportProcessor` and `SimpleActivityExportProcessor`
   counting non-sampled (`RECORD_ONLY`) spans in the experimental
   `otel.sdk.processor.span.processed` metric.
