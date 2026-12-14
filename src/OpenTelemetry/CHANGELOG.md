@@ -13,7 +13,7 @@ Notes](../../RELEASENOTES.md).
   now waits for that collection and is answered by the next one. Also fixed
   `PeriodicExportingMetricReader.Shutdown()` ignoring a failed final export and
   counting wait time against its per-export timeout.
-  ([#TODO](https://github.com/open-telemetry/opentelemetry-dotnet/pull/TODO))
+  ([#8248](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8248))
 
 ## 1.22.0
 
