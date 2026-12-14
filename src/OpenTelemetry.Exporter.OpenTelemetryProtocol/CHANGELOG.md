@@ -7,6 +7,10 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+* Redacted peer-supplied gRPC status descriptions and status-parsing exception
+  messages from OTLP/gRPC export failure diagnostic event.
+  ([#8243](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8243))
+
 ## 1.22.0
 
 Released 2026-Dec-14
