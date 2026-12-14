@@ -62,6 +62,8 @@ internal sealed class PeriodicExportingMetricReaderTaskWorker : PeriodicExportin
     /// <inheritdoc/>
     public override bool Shutdown(int timeoutMilliseconds)
     {
+        this.RecordShutdownTimeout(timeoutMilliseconds);
+
         try
         {
             this.cancellationTokenSource.Cancel();
@@ -79,10 +81,10 @@ internal sealed class PeriodicExportingMetricReaderTaskWorker : PeriodicExportin
         if (timeoutMilliseconds == Timeout.Infinite)
         {
             this.workerTask.Wait();
-            return true;
+            return this.GetShutdownCollectResult();
         }
 
-        return timeoutMilliseconds == 0 || this.workerTask.Wait(timeoutMilliseconds);
+        return timeoutMilliseconds == 0 || (this.workerTask.Wait(timeoutMilliseconds) && this.GetShutdownCollectResult());
     }
 
     /// <inheritdoc/>
@@ -141,7 +143,7 @@ internal sealed class PeriodicExportingMetricReaderTaskWorker : PeriodicExportin
                 if (cancellationToken.IsCancellationRequested)
                 {
                     OpenTelemetrySdkEventSource.Log.MetricReaderEvent("PeriodicExportingMetricReader calling MetricReader.Collect because Shutdown was triggered.");
-                    this.MetricReader.Collect(this.CollectTimeoutMilliseconds);
+                    this.CollectOnShutdown();
                     break;
                 }
 

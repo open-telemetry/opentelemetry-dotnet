@@ -139,6 +139,587 @@ public class MetricReaderTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Collect_WhenCalledDuringCollection_ExportsMeasurementsRecordedBeforeTheCall(bool shutdown)
+    {
+        using var exportStarted = new ManualResetEventSlim();
+        using var allowExportToFinish = new ManualResetEventSlim();
+
+        var exportCount = 0;
+        long maxExportedSum = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = batch =>
+        {
+            foreach (var metric in batch)
+            {
+                foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+                {
+                    Volatile.Write(ref maxExportedSum, Math.Max(Volatile.Read(ref maxExportedSum), metricPoint.GetSumLong()));
+                }
+            }
+
+            if (Interlocked.Increment(ref exportCount) == 1)
+            {
+                exportStarted.Set();
+                allowExportToFinish.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            return ExportResult.Success;
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new BaseExportingMetricReader(exporter);
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        var counter = meter.CreateCounter<long>("test_counter");
+        counter.Add(1);
+
+        using var secondCall = new CollectCallThread(() => shutdown ? provider.Shutdown() : provider.ForceFlush());
+        using var listener = CollectCallThread.CreateListener(secondCall);
+
+        // The first collection takes its snapshot and then stays in progress while it exports
+        var firstCall = RunOnDedicatedThread(() => provider.ForceFlush());
+
+        try
+        {
+            Assert.True(exportStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // Recorded after the first collection took its snapshot, but before the second call
+            counter.Add(1);
+
+            secondCall.Start();
+
+            // Only let the first collection finish once the second call is waiting for it
+            Assert.True(secondCall.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            allowExportToFinish.Set();
+        }
+
+        Assert.True(secondCall.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(await firstCall);
+
+        Assert.True(secondCall.Result);
+        Assert.Equal(2, Volatile.Read(ref maxExportedSum));
+    }
+
+    [Fact]
+    public async Task Collect_WhenSeveralCallsWaitForTheSameCollection_TheyShareTheNextCollection()
+    {
+        using var exportStarted = new ManualResetEventSlim();
+        using var allowExportToFinish = new ManualResetEventSlim();
+
+        var exportCount = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = _ =>
+        {
+            switch (Interlocked.Increment(ref exportCount))
+            {
+                case 1:
+                    exportStarted.Set();
+                    allowExportToFinish.Wait(TimeSpan.FromSeconds(30));
+                    return ExportResult.Success;
+
+                case 2:
+                    // The collection which runs for the waiting calls fails
+                    return ExportResult.Failure;
+
+                default:
+                    return ExportResult.Success;
+            }
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new BaseExportingMetricReader(exporter);
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        var counter = meter.CreateCounter<long>("test_counter");
+        counter.Add(1);
+
+        using var secondCall = new CollectCallThread(() => provider.ForceFlush());
+        using var thirdCall = new CollectCallThread(() => provider.ForceFlush());
+        using var listener = CollectCallThread.CreateListener(secondCall, thirdCall);
+
+        var firstCall = RunOnDedicatedThread(() => provider.ForceFlush());
+
+        try
+        {
+            Assert.True(exportStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            secondCall.Start();
+            thirdCall.Start();
+
+            Assert.True(secondCall.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+            Assert.True(thirdCall.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            allowExportToFinish.Set();
+        }
+
+        Assert.True(secondCall.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(thirdCall.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(await firstCall);
+
+        // Both calls were made while the first collection was in progress, so both are
+        // answered by the single collection which ran after it, and both see its failure.
+        Assert.False(secondCall.Result);
+        Assert.False(thirdCall.Result);
+        Assert.Equal(2, Volatile.Read(ref exportCount));
+    }
+
+    [Fact]
+    public void Collect_WithZeroTimeout_ReturnsFalseWithoutDroppingDeltaMeasurements()
+    {
+        var exportCount = 0;
+        long totalExportedDelta = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = batch =>
+        {
+            Interlocked.Increment(ref exportCount);
+
+            foreach (var metric in batch)
+            {
+                foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+                {
+                    Interlocked.Add(ref totalExportedDelta, metricPoint.GetSumLong());
+                }
+            }
+
+            return ExportResult.Success;
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new BaseExportingMetricReader(exporter)
+        {
+            TemporalityPreference = MetricReaderTemporalityPreference.Delta,
+        };
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        var counter = meter.CreateCounter<long>("test_counter");
+        counter.Add(1);
+
+        Assert.False(provider.ForceFlush(0));
+        Assert.Equal(0, Volatile.Read(ref exportCount));
+
+        Assert.True(provider.ForceFlush());
+        Assert.Equal(1, Volatile.Read(ref exportCount));
+        Assert.Equal(1, Interlocked.Read(ref totalExportedDelta));
+    }
+
+    [Fact]
+    public async Task Collect_WhenShorterTimeoutWaitsAlongsideInfiniteCall_DoesNotImposeShorterTimeout()
+    {
+        using var firstExportStarted = new ManualResetEventSlim();
+        using var allowFirstExportToFinish = new ManualResetEventSlim();
+        using var secondExportStarted = new ManualResetEventSlim();
+        using var allowSecondExportToFinish = new ManualResetEventSlim();
+
+        var exportCount = 0;
+        long maxExportedSum = 0;
+        DateTime? secondExportDeadlineUtc = null;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = batch =>
+        {
+            foreach (var metric in batch)
+            {
+                foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+                {
+                    Volatile.Write(ref maxExportedSum, Math.Max(Volatile.Read(ref maxExportedSum), metricPoint.GetSumLong()));
+                }
+            }
+
+            switch (Interlocked.Increment(ref exportCount))
+            {
+                case 1:
+                    firstExportStarted.Set();
+                    allowFirstExportToFinish.Wait(TimeSpan.FromSeconds(30));
+                    return ExportResult.Success;
+
+                case 2:
+                    secondExportDeadlineUtc = exporter.ExportDeadlineUtc;
+                    secondExportStarted.Set();
+                    allowSecondExportToFinish.Wait(TimeSpan.FromSeconds(30));
+                    return ExportResult.Success;
+
+                default:
+                    return ExportResult.Success;
+            }
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new BaseExportingMetricReader(exporter);
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        var counter = meter.CreateCounter<long>("test_counter");
+        counter.Add(1);
+
+        using var shortFlush = new CollectCallThread(() => provider.ForceFlush(500));
+        using var infiniteShutdown = new CollectCallThread(() => provider.Shutdown(Timeout.Infinite));
+        using var listener = CollectCallThread.CreateListener(shortFlush, infiniteShutdown);
+
+        var firstCall = RunOnDedicatedThread(() => provider.ForceFlush());
+
+        try
+        {
+            Assert.True(firstExportStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            counter.Add(1);
+
+            shortFlush.Start();
+            infiniteShutdown.Start();
+
+            Assert.True(shortFlush.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+            Assert.True(infiniteShutdown.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            allowFirstExportToFinish.Set();
+
+            Assert.True(secondExportStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // Wait for the shorter-timeout call to time out while the second export is still running
+            Assert.True(shortFlush.Join(TimeSpan.FromSeconds(30)));
+        }
+        finally
+        {
+            allowFirstExportToFinish.Set();
+            allowSecondExportToFinish.Set();
+        }
+
+        Assert.True(infiniteShutdown.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(await firstCall);
+
+        // The infinite shutdown ran the shared second collection without inheriting the shorter timeout
+        Assert.Equal(DateTime.MaxValue, secondExportDeadlineUtc);
+        Assert.False(shortFlush.Result);
+        Assert.True(infiniteShutdown.Result);
+        Assert.Equal(2, Volatile.Read(ref maxExportedSum));
+        Assert.Equal(2, Volatile.Read(ref exportCount));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PeriodicExportingMetricReader_ShutdownDuringForceFlush_ExportsMeasurementsEvenAfterExportTimeout(bool threadingDisabled)
+    {
+        using var threadingOverride = ThreadingHelper.BeginThreadingOverride(threadingDisabled);
+
+        using var firstExportStarted = new ManualResetEventSlim();
+        using var allowFirstExportToFinish = new ManualResetEventSlim();
+        using var workerCalledShutdownCollect = new ManualResetEventSlim();
+
+        var exportCount = 0;
+        long maxExportedSum = 0;
+        var shutdownStarted = false;
+        DateTime? secondExportDeadlineUtc = null;
+
+        const int ExportTimeoutMilliseconds = 200;
+
+        using var listener = new MetricReaderEventListener(message =>
+        {
+            if (Volatile.Read(ref shutdownStarted) &&
+                string.Equals(message, "PeriodicExportingMetricReader calling MetricReader.Collect because Shutdown was triggered.", StringComparison.Ordinal))
+            {
+                workerCalledShutdownCollect.Set();
+            }
+        });
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = batch =>
+        {
+            foreach (var metric in batch)
+            {
+                foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+                {
+                    Volatile.Write(ref maxExportedSum, Math.Max(Volatile.Read(ref maxExportedSum), metricPoint.GetSumLong()));
+                }
+            }
+
+            switch (Interlocked.Increment(ref exportCount))
+            {
+                case 1:
+                    firstExportStarted.Set();
+                    allowFirstExportToFinish.Wait(TimeSpan.FromSeconds(30));
+                    return ExportResult.Success;
+
+                case 2:
+                    secondExportDeadlineUtc = exporter.ExportDeadlineUtc;
+                    return ExportResult.Success;
+
+                default:
+                    return ExportResult.Success;
+            }
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new PeriodicExportingMetricReader(exporter, exportIntervalMilliseconds: int.MaxValue, exportTimeoutMilliseconds: ExportTimeoutMilliseconds);
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        var counter = meter.CreateCounter<long>("test_counter");
+        counter.Add(1);
+
+        var flush = RunOnDedicatedThread(() => provider.ForceFlush());
+        Task<bool>? shutdown = null;
+
+        try
+        {
+            Assert.True(firstExportStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            counter.Add(1);
+
+            Volatile.Write(ref shutdownStarted, true);
+            shutdown = RunOnDedicatedThread(() => provider.Shutdown(Timeout.Infinite));
+
+            Assert.True(workerCalledShutdownCollect.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // Hold the first export past ExportTimeoutMilliseconds; Shutdown(Timeout.Infinite)
+            // must wait for it and still run the final export with its full export timeout.
+            await Task.Delay(ExportTimeoutMilliseconds + 100, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            allowFirstExportToFinish.Set();
+        }
+
+        Assert.NotNull(shutdown);
+        Assert.True(await shutdown);
+        Assert.True(await flush);
+
+        Assert.Equal(2, Volatile.Read(ref exportCount));
+        Assert.Equal(2, Volatile.Read(ref maxExportedSum));
+        Assert.NotNull(secondExportDeadlineUtc);
+        Assert.NotEqual(DateTime.MaxValue, secondExportDeadlineUtc.Value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PeriodicExportingMetricReader_Shutdown_ReturnsFalseWhenFinalExportFails(bool threadingDisabled)
+    {
+        using var threadingOverride = ThreadingHelper.BeginThreadingOverride(threadingDisabled);
+
+        var exportCount = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = _ =>
+        {
+            Interlocked.Increment(ref exportCount);
+            return ExportResult.Failure;
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new PeriodicExportingMetricReader(exporter, exportIntervalMilliseconds: int.MaxValue);
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        meter.CreateCounter<long>("test_counter").Add(1);
+
+        Assert.False(provider.Shutdown());
+        Assert.Equal(1, Volatile.Read(ref exportCount));
+    }
+
+    [Fact]
+    public async Task Collect_WhenDirectCollectSharesNextCollectionWithComposite_InvokesObservableCallbacks()
+    {
+        using var reader2ExportStarted = new ManualResetEventSlim();
+        using var allowReader2ExportToFinish = new ManualResetEventSlim();
+        using var reader1ExportFinished = new ManualResetEventSlim();
+
+        var reader2ExportCount = 0;
+        long gaugeState = 1;
+        long reader2MaxGauge = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter1 = new DelegatingExporter<Metric>();
+        var exporter2 = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter1.OnExportFunc = _ =>
+        {
+            reader1ExportFinished.Set();
+            return ExportResult.Success;
+        };
+        exporter2.OnExportFunc = batch =>
+        {
+            foreach (var metric in batch)
+            {
+                foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+                {
+                    Volatile.Write(ref reader2MaxGauge, Math.Max(Volatile.Read(ref reader2MaxGauge), metricPoint.GetGaugeLastValueLong()));
+                }
+            }
+
+            if (Interlocked.Increment(ref reader2ExportCount) == 1)
+            {
+                reader2ExportStarted.Set();
+                allowReader2ExportToFinish.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            return ExportResult.Success;
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader1 = new BaseExportingMetricReader(exporter1);
+        var reader2 = new BaseExportingMetricReader(exporter2);
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        meter.CreateObservableGauge("test_gauge", () => Volatile.Read(ref gaugeState));
+
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader1)
+            .AddReader(reader2)
+            .Build();
+
+        using var compositeCall = new CollectCallThread(() => provider.ForceFlush());
+        using var directCall = new CollectCallThread(() => reader2.Collect());
+        using var listener = CollectCallThread.CreateListener(compositeCall, directCall);
+
+        var firstCall = RunOnDedicatedThread(() => reader2.Collect());
+
+        try
+        {
+            Assert.True(reader2ExportStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            Volatile.Write(ref gaugeState, 2);
+            compositeCall.Start();
+            Assert.True(reader1ExportFinished.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+            Assert.True(compositeCall.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // Recorded after CompositeMetricReader collected observables, before direct reader2.Collect()
+            Volatile.Write(ref gaugeState, 3);
+            directCall.Start();
+            Assert.True(directCall.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            allowReader2ExportToFinish.Set();
+        }
+
+        Assert.True(compositeCall.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(directCall.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(await firstCall);
+
+        Assert.True(compositeCall.Result);
+        Assert.True(directCall.Result);
+        Assert.Equal(2, Volatile.Read(ref reader2ExportCount));
+        Assert.Equal(3, Volatile.Read(ref reader2MaxGauge));
+    }
+
+    [Fact]
+    public async Task Collect_PullOnlyReader_ForceFlushDoesNotBlockOrPoisonConcurrentPull()
+    {
+        using var firstPullStarted = new ManualResetEventSlim();
+        using var allowFirstPullToFinish = new ManualResetEventSlim();
+
+        var exportCount = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new PullOnlyDelegatingExporter(_ =>
+        {
+            if (Interlocked.Increment(ref exportCount) == 1)
+            {
+                firstPullStarted.Set();
+                allowFirstPullToFinish.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            return ExportResult.Success;
+        });
+
+        var reader = new BaseExportingMetricReader(exporter);
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        meter.CreateCounter<long>("test_counter").Add(1);
+
+        using var secondPull = new CollectCallThread(() => exporter.Collect!(Timeout.Infinite));
+        using var listener = CollectCallThread.CreateListener(secondPull);
+
+        var firstPull = RunOnDedicatedThread(() => exporter.Collect!(Timeout.Infinite));
+
+        try
+        {
+            Assert.True(firstPullStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // ForceFlush on a pull-only reader returns false immediately without waiting on or
+            // interfering with the pending pull collection.
+            Assert.False(provider.ForceFlush());
+
+            secondPull.Start();
+            Assert.True(secondPull.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            Assert.False(provider.ForceFlush());
+        }
+        finally
+        {
+            allowFirstPullToFinish.Set();
+        }
+
+        Assert.True(secondPull.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(await firstPull);
+
+        Assert.True(secondPull.Result);
+        Assert.Equal(2, Volatile.Read(ref exportCount));
+    }
+
+    [Theory]
     [InlineData(Timeout.Infinite, null, Timeout.Infinite)]
     [InlineData(5_000, null, 5_000)]
     [InlineData(Timeout.Infinite, Timeout.Infinite, Timeout.Infinite)]
@@ -600,6 +1181,49 @@ public class MetricReaderTests
     private static Task<bool> RunOnDedicatedThread(Func<bool> collect)
         => Task.Factory.StartNew(collect, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
+    private sealed class CollectCallThread : IDisposable
+    {
+        private readonly Thread thread;
+        private bool? result;
+
+        public CollectCallThread(Func<bool> call)
+        {
+            this.thread = new Thread(() => this.result = call()) { IsBackground = true };
+        }
+
+        public bool? Result => this.result;
+
+        private ManualResetEventSlim EnteredCollect { get; } = new();
+
+        public static MetricReaderEventListener CreateListener(params CollectCallThread[] calls)
+            => new(message =>
+            {
+                if (message == "MetricReader.Collect method called.")
+                {
+                    foreach (var call in calls)
+                    {
+                        if (call.thread.ManagedThreadId == Environment.CurrentManagedThreadId)
+                        {
+                            call.EnteredCollect.Set();
+                        }
+                    }
+                }
+            });
+
+        public void Start() => this.thread.Start();
+
+        public bool Join(TimeSpan timeout) => this.thread.Join(timeout);
+
+        // True once the call has entered MetricReader.Collect and is blocked there.
+        public bool WaitUntilWaitingInCollect(TimeSpan timeout, CancellationToken cancellationToken = default)
+            => this.EnteredCollect.Wait(timeout, cancellationToken) &&
+               SpinWait.SpinUntil(() => cancellationToken.IsCancellationRequested || !this.thread.IsAlive || (this.thread.ThreadState & ThreadState.WaitSleepJoin) != 0, timeout) &&
+               !cancellationToken.IsCancellationRequested &&
+               this.thread.IsAlive;
+
+        public void Dispose() => this.EnteredCollect.Dispose();
+    }
+
     private sealed class MetricReaderEventListener : EventListener
     {
         private readonly Action<string> onMessage;
@@ -649,5 +1273,14 @@ public class MetricReaderTests
 
             base.Dispose(disposing);
         }
+    }
+
+    [ExportModes(ExportModes.Pull)]
+    private sealed class PullOnlyDelegatingExporter(Func<Batch<Metric>, ExportResult> onExport)
+        : BaseExporter<Metric>, IPullMetricExporter
+    {
+        public Func<int, bool>? Collect { get; set; }
+
+        public override ExportResult Export(in Batch<Metric> batch) => onExport(batch);
     }
 }

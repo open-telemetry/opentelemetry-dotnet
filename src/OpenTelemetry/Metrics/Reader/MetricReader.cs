@@ -63,6 +63,7 @@ public abstract partial class MetricReader : IDisposable
     private int suppressObservableInstrumentsCollection;
     private int shutdownCount;
     private TaskCompletionSource<bool>? collectionTcs;
+    private PendingCollection? nextCollection;
     private BaseProvider? parentProvider;
 
     /// <summary>
@@ -171,6 +172,9 @@ public abstract partial class MetricReader : IDisposable
 
         (this.parentProvider as MeterProviderSdk)?.CollectObservableInstruments();
     }
+
+    internal virtual bool CanCollect()
+        => true;
 
     internal virtual void SetParentProvider(BaseProvider parentProvider)
     {
@@ -311,32 +315,155 @@ public abstract partial class MetricReader : IDisposable
     {
     }
 
+    private static int RemainingTimeout(int timeoutMilliseconds, long? startedAt)
+        => startedAt is { } start ? Stopwatch.Remaining(timeoutMilliseconds, start) : Timeout.Infinite;
+
+    private static long GetDeadlineTimestamp(int timeoutMilliseconds, long startedAt)
+    {
+        var wholeSeconds = timeoutMilliseconds / 1000;
+        var remainderMilliseconds = timeoutMilliseconds % 1000;
+        var timeoutTicks = (wholeSeconds * Stopwatch.Frequency) + (remainderMilliseconds * Stopwatch.Frequency / 1000);
+        return timeoutTicks >= long.MaxValue - startedAt
+            ? long.MaxValue
+            : startedAt + timeoutTicks;
+    }
+
+    private static bool CanRunPendingCollection(PendingCollection pending, long? startedAt, long deadlineTimestamp)
+        => startedAt == null || (pending.InfiniteWaiterCount == 0 && deadlineTimestamp >= pending.MaxFiniteDeadline);
+
     private bool Collect(int timeoutMilliseconds, bool collectObservableInstruments)
     {
         Guard.ThrowIfInvalidTimeout(timeoutMilliseconds);
 
         OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect method called.");
-        var shouldRunCollect = false;
-        var tcs = this.collectionTcs;
 
-        if (tcs == null)
+        if (!this.CanCollect() || timeoutMilliseconds == 0)
         {
-            lock (this.newTaskLock)
-            {
-                tcs = this.collectionTcs;
+            return false;
+        }
 
-                if (tcs == null)
+        long? startedAt = timeoutMilliseconds == Timeout.Infinite ? null : Stopwatch.GetTimestamp();
+        var deadlineTimestamp = startedAt is { } start ? GetDeadlineTimestamp(timeoutMilliseconds, start) : long.MaxValue;
+        var shouldRunCollect = false;
+        var isInfiniteWaiter = false;
+        TaskCompletionSource<bool>? collectionInProgress;
+        PendingCollection? pendingCollection = null;
+        TaskCompletionSource<bool> tcs;
+
+        lock (this.newTaskLock)
+        {
+            collectionInProgress = this.collectionTcs;
+
+            if (collectionInProgress == null)
+            {
+                if (this.nextCollection is { } existingNext &&
+                    !CanRunPendingCollection(existingNext, startedAt, deadlineTimestamp))
                 {
-                    shouldRunCollect = true;
-                    tcs = new TaskCompletionSource<bool>();
-                    this.collectionTcs = tcs;
+                    // Another call with a longer timeout is waking up to run the pending
+                    // collection; join it rather than running it with our shorter timeout.
+                    pendingCollection = existingNext;
+                    pendingCollection.WaiterCount++;
+                    if (collectObservableInstruments)
+                    {
+                        pendingCollection.ObservableWaiterCount++;
+                    }
+
+                    tcs = pendingCollection;
                 }
+                else
+                {
+                    // Nothing is in progress, so run a collection now. If calls made during the
+                    // previous collection are still waiting for the next one, this is it.
+                    shouldRunCollect = true;
+                    tcs = this.StartNextCollection(ref collectObservableInstruments);
+                }
+            }
+            else
+            {
+                // A collection is in progress, and it may already have taken its snapshot,
+                // so it could miss measurements recorded before this call. This call is
+                // answered by the next collection instead, which runs once the one in
+                // progress has finished. All calls made while the same collection is in
+                // progress are folded into that next collection.
+                pendingCollection = this.nextCollection ??= new PendingCollection();
+                pendingCollection.WaiterCount++;
+                if (collectObservableInstruments)
+                {
+                    pendingCollection.ObservableWaiterCount++;
+                }
+
+                if (startedAt == null)
+                {
+                    pendingCollection.InfiniteWaiterCount++;
+                    isInfiniteWaiter = true;
+                }
+                else if (deadlineTimestamp > pendingCollection.MaxFiniteDeadline)
+                {
+                    pendingCollection.MaxFiniteDeadline = deadlineTimestamp;
+                }
+
+                tcs = pendingCollection;
             }
         }
 
         if (!shouldRunCollect)
         {
-            return Task.WaitAny([tcs.Task, this.shutdownTcs.Task], timeoutMilliseconds) == 0 && tcs.Task.GetAwaiter().GetResult();
+            if (collectionInProgress != null)
+            {
+                if (Task.WaitAny([collectionInProgress.Task, this.shutdownTcs.Task], RemainingTimeout(timeoutMilliseconds, startedAt)) != 0)
+                {
+                    this.AbandonPendingCollection(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
+                    return false;
+                }
+
+                var remainingMilliseconds = RemainingTimeout(timeoutMilliseconds, startedAt);
+
+                lock (this.newTaskLock)
+                {
+                    // The first eligible waiting call to get here runs the next collection,
+                    // unless it has run out of time or the reader has been shut down. A call
+                    // with a shorter timeout yields to a co-waiting caller with a longer timeout.
+                    if (ReferenceEquals(this.nextCollection, pendingCollection) &&
+                        this.collectionTcs == null &&
+                        remainingMilliseconds != 0 &&
+                        !this.shutdownTcs.Task.IsCompleted &&
+                        CanRunPendingCollection(pendingCollection!, startedAt, deadlineTimestamp))
+                    {
+                        shouldRunCollect = true;
+                        this.StartNextCollection(ref collectObservableInstruments);
+                    }
+                    else if (ReferenceEquals(this.nextCollection, pendingCollection) &&
+                        (remainingMilliseconds == 0 || this.shutdownTcs.Task.IsCompleted))
+                    {
+                        this.AbandonPendingCollectionLocked(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
+                        return false;
+                    }
+                }
+
+                if (!shouldRunCollect)
+                {
+                    if (Task.WaitAny([tcs.Task, this.shutdownTcs.Task], remainingMilliseconds) != 0)
+                    {
+                        this.AbandonPendingCollection(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
+                        return false;
+                    }
+
+                    return tcs.Task.GetAwaiter().GetResult();
+                }
+
+                // Some of the timeout was spent waiting for the collection which was in progress
+                timeoutMilliseconds = remainingMilliseconds;
+            }
+            else
+            {
+                if (Task.WaitAny([tcs.Task, this.shutdownTcs.Task], RemainingTimeout(timeoutMilliseconds, startedAt)) != 0)
+                {
+                    this.AbandonPendingCollection(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
+                    return false;
+                }
+
+                return tcs.Task.GetAwaiter().GetResult();
+            }
         }
 
         var result = false;
@@ -355,15 +482,14 @@ public abstract partial class MetricReader : IDisposable
         }
         finally
         {
-            tcs.TrySetResult(result);
-
+            // Mark the collection finished before signalling the calls waiting for it, so
+            // that they can start the next collection as soon as they are woken.
             lock (this.newTaskLock)
             {
-                if (ReferenceEquals(this.collectionTcs, tcs))
-                {
-                    this.collectionTcs = null;
-                }
+                this.collectionTcs = null;
             }
+
+            tcs.TrySetResult(result);
         }
 
         if (result)
@@ -415,6 +541,53 @@ public abstract partial class MetricReader : IDisposable
         return result;
     }
 
+    // Must be called under lock (this.newTaskLock) when no collection is in progress.
+    private TaskCompletionSource<bool> StartNextCollection(ref bool collectObservableInstruments)
+    {
+        TaskCompletionSource<bool> tcs;
+
+        if (this.nextCollection is { } pending)
+        {
+            collectObservableInstruments |= pending.ObservableWaiterCount > 0;
+            this.nextCollection = null;
+            tcs = pending;
+        }
+        else
+        {
+            tcs = new TaskCompletionSource<bool>();
+        }
+
+        this.collectionTcs = tcs;
+        return tcs;
+    }
+
+    private void AbandonPendingCollection(PendingCollection pending, bool collectObservableInstruments, bool isInfiniteWaiter)
+    {
+        lock (this.newTaskLock)
+        {
+            this.AbandonPendingCollectionLocked(pending, collectObservableInstruments, isInfiniteWaiter);
+        }
+    }
+
+    private void AbandonPendingCollectionLocked(PendingCollection pending, bool collectObservableInstruments, bool isInfiniteWaiter)
+    {
+        pending.WaiterCount--;
+        if (collectObservableInstruments)
+        {
+            pending.ObservableWaiterCount--;
+        }
+
+        if (isInfiniteWaiter)
+        {
+            pending.InfiniteWaiterCount--;
+        }
+
+        if (pending.WaiterCount == 0 && ReferenceEquals(this.nextCollection, pending))
+        {
+            this.nextCollection = null;
+        }
+    }
+
     private bool ProcessMetricsCollection(long? startedAtTimestamp, int timeoutMilliseconds)
     {
         OpenTelemetrySdkEventSource.Log.MetricReaderEvent("ProcessMetricsCollection called.");
@@ -445,5 +618,16 @@ public abstract partial class MetricReader : IDisposable
         }
 
         return result;
+    }
+
+    private sealed class PendingCollection : TaskCompletionSource<bool>
+    {
+        public int WaiterCount { get; set; }
+
+        public int ObservableWaiterCount { get; set; }
+
+        public int InfiniteWaiterCount { get; set; }
+
+        public long MaxFiniteDeadline { get; set; } = long.MinValue;
     }
 }

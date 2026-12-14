@@ -6,6 +6,15 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+* Fixed `MeterProvider.ForceFlush()`, `MeterProvider.Shutdown()`, and
+  `MetricReader.Collect()` returning `true` without exporting measurements
+  recorded before the call when another collection (for example a periodic
+  export or a concurrent `ForceFlush()`) was already in progress. Such a call
+  now waits for that collection and is answered by the next one. Also fixed
+  `PeriodicExportingMetricReader.Shutdown()` ignoring a failed final export and
+  counting wait time against its per-export timeout.
+  ([#TODO](https://github.com/open-telemetry/opentelemetry-dotnet/pull/TODO))
+
 ## 1.22.0
 
 Released 2026-Dec-14

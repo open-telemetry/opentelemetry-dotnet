@@ -1,6 +1,7 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Diagnostics;
 using OpenTelemetry.Metrics;
 
 namespace OpenTelemetry.Internal;
@@ -10,6 +11,11 @@ namespace OpenTelemetry.Internal;
 /// </summary>
 internal abstract class PeriodicExportingMetricReaderWorker : IDisposable
 {
+    private int shutdownRequested;
+    private int shutdownTimeoutMilliseconds = Timeout.Infinite;
+    private long shutdownStartedAt;
+    private bool shutdownCollectResult;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="PeriodicExportingMetricReaderWorker"/> class.
     /// </summary>
@@ -93,4 +99,45 @@ internal abstract class PeriodicExportingMetricReaderWorker : IDisposable
     protected virtual void Dispose(bool disposing)
     {
     }
+
+    /// <summary>
+    /// Records the timeout of the first <see cref="Shutdown"/> call so that the
+    /// worker's final shutdown collection uses the shutdown budget rather than
+    /// the periodic export timeout while waiting for an in-progress collection.
+    /// </summary>
+    /// <param name="timeoutMilliseconds">The shutdown timeout in milliseconds.</param>
+    protected void RecordShutdownTimeout(int timeoutMilliseconds)
+    {
+        if (Interlocked.CompareExchange(ref this.shutdownRequested, 1, 0) == 0)
+        {
+            if (timeoutMilliseconds != Timeout.Infinite)
+            {
+                Volatile.Write(ref this.shutdownStartedAt, Stopwatch.GetTimestamp());
+            }
+
+            Volatile.Write(ref this.shutdownTimeoutMilliseconds, timeoutMilliseconds);
+        }
+    }
+
+    /// <summary>
+    /// Runs the final collection for shutdown and stores its result.
+    /// </summary>
+    protected void CollectOnShutdown()
+    {
+        var timeoutMilliseconds = Volatile.Read(ref this.shutdownTimeoutMilliseconds);
+        if (timeoutMilliseconds != Timeout.Infinite)
+        {
+            timeoutMilliseconds = Stopwatch.Remaining(timeoutMilliseconds, Volatile.Read(ref this.shutdownStartedAt));
+        }
+
+        var result = this.MetricReader.Collect(timeoutMilliseconds);
+        Volatile.Write(ref this.shutdownCollectResult, result);
+    }
+
+    /// <summary>
+    /// Gets the result of the worker's final shutdown collection.
+    /// </summary>
+    /// <returns><see langword="true"/> if the shutdown collection succeeded; otherwise, <see langword="false"/>.</returns>
+    protected bool GetShutdownCollectResult()
+        => Volatile.Read(ref this.shutdownCollectResult);
 }

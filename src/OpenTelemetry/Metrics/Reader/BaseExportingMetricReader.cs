@@ -73,6 +73,10 @@ public class BaseExportingMetricReader : MetricReader
     /// </summary>
     protected ExportModes SupportedExportModes { get; } = ExportModes.Push | ExportModes.Pull;
 
+    internal override bool CanCollect()
+        => this.SupportedExportModes.HasFlag(ExportModes.Push) ||
+           (this.SupportedExportModes.HasFlag(ExportModes.Pull) && PullMetricScope.IsPullAllowed);
+
     internal override void SetParentProvider(BaseProvider parentProvider)
     {
         base.SetParentProvider(parentProvider);
