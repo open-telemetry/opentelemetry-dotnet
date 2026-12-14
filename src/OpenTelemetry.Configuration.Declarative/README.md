@@ -165,6 +165,7 @@ application.
 | --- | --- |
 | `disabled` | Disables the OpenTelemetry SDK when `true` |
 | `log_level` | Sets the minimum level of the SDK's self-diagnostics (see [`log_level`](#log_level)) |
+| `propagator` | Sets the process's propagator: `tracecontext`, `baggage` or `none` (see [Propagator from the document](#propagator-from-the-document)) |
 | `resource.attributes` | Adds typed resource attributes to all signals |
 | `resource.attributes_list` | Adds resource attributes from a `key=value` list |
 | `resource.schema_url` | Sets a resource schema URL, subject to merge rules below |
@@ -200,7 +201,7 @@ resource detectors, including the SDK's default resource, using the standard
 If the configured value differs from a schema URL contributed by another
 detector, the final resource has no schema URL.
 
-Other schema-defined SDK settings (e.g. `meter_provider`, `propagator`) are
+Other schema-defined SDK settings (e.g. `meter_provider`, `logger_provider`) are
 retained but not applied. Outside `tracer_provider`, unsupported stable settings
 are logged as errors when the document is loaded. Unsupported experimental
 settings are logged as warnings. These messages do not stop loading.
@@ -223,7 +224,7 @@ Accepted values are lowercase `trace`, `debug`, `info`, `warn`, `error` and
 same .NET log level as their base value; `fatal` maps to `Critical`. Other
 values, including `none`, are rejected.
 
-Other schema-defined SDK settings (e.g. `tracer_provider`, `propagator`) are
+Other schema-defined SDK settings (e.g. `meter_provider`, `logger_provider`) are
 retained but not applied. Unsupported stable settings are logged as errors and
 experimental settings as warnings when the document is loaded. Only the
 outermost unsupported property is reported, without its nested properties.
@@ -366,6 +367,52 @@ Use one declarative configuration file per application. If shared configuration
 already contains another file, it may supply the processors while the file
 passed to `UseDeclarativeConfiguration()` determines whether tracing is enabled
 and which sources are selected. A warning is logged when the files differ.
+
+## Propagator from the document
+
+The `propagator` section sets the text map propagator that instrumentation uses
+to send context to other services:
+
+```yaml
+propagator:
+  composite:
+    - tracecontext:
+    - baggage:
+```
+
+- **Names.** Only `tracecontext` and `baggage` are supported. Any other name,
+  such as `b3`, `b3multi`, `jaeger` or `xray`, fails at start-up. Names are
+  lowercase: `TraceContext` is an unknown name.
+- **`composite_list`.** A comma-separated list in the `OTEL_PROPAGATORS` format.
+  It is merged with `composite`, and repeated names are used once, at their
+  first position. To read the environment variable, write
+  `composite_list: ${OTEL_PROPAGATORS}`. The SDK does not read
+  `OTEL_PROPAGATORS` directly.
+- **Process-wide.** The propagator is one setting for the whole process, not one
+  for each provider. It is applied when the first tracer, meter or logger
+  provider is built, before any other configuration. Instrumentation created
+  before then keeps the propagator it read.
+- **Code takes precedence.** The document replaces only the SDK's default
+  propagator, or one that an earlier document installed. A propagator set in
+  code with `Sdk.SetDefaultTextMapPropagator` before the first provider is
+  built is kept, whether the call comes before or after
+  `UseDeclarativeConfiguration()`, and a warning names both. A call made after
+  the first provider is built replaces the document's propagator without a
+  warning.
+- **Missing or empty.** When `propagator` is missing, null, or names nothing,
+  the process's propagator is left unchanged and a warning is logged. This
+  differs from the schema, which specifies a no-op propagator: in .NET,
+  `HttpClient` and ASP.NET Core would still propagate W3C trace context, so
+  only some context would stop. To state the default, list `tracecontext` and
+  `baggage`.
+- **`none`.** `composite_list: none` turns OpenTelemetry's propagation off.
+  `HttpClient` and ASP.NET Core still propagate W3C trace context, and any
+  `Activity` baggage, through the runtime's `DistributedContextPropagator`.
+  Next to other names, `none` is ignored. As a `composite` entry, `none` is an
+  unknown name.
+- **Disabled.** When the document sets `disabled: true`, propagator configuration
+  is still checked for structural validity. Propagator names are not resolved,
+  and the process-wide propagator is left unchanged.
 
 ## Parsing and validation
 

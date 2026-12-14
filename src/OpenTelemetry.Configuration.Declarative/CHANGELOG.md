@@ -90,3 +90,11 @@ Notes](../../RELEASENOTES.md).
   keys during parsing and expanded YAML tags longer than 1,024 characters.
   Truncates diagnostic paths to 1,024 characters.
   ([#8191](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8191))
+
+* The `propagator` setting now takes effect for `tracecontext` and `baggage`,
+  through `composite` or `composite_list`. It sets the process's propagator
+  when the first provider is built, unless code has set one. Other names fail
+  at start-up. A missing or empty `propagator` leaves the propagator unchanged
+  and logs a warning. `composite_list: none` turns OpenTelemetry's propagation
+  off.
+  ([#XXXX](https://github.com/open-telemetry/opentelemetry-dotnet/pull/XXXX))
