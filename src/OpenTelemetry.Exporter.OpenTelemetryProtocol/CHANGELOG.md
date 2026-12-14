@@ -7,6 +7,11 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+* Fixed the OTLP/gRPC exporter discarding `RetryInfo` metadata on trailers-only
+  responses when the peer's `grpc-message` matches the client's missing-status
+  placeholder text.
+  ([#8245](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8245))
+
 ## 1.22.0
 
 Released 2026-Dec-14
