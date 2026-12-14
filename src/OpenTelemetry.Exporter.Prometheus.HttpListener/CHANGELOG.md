@@ -7,6 +7,10 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0-beta.1
+
+Released 2026-Dec-14
+
 * Fixed a client that does not read its responses being able to hold thread pool
   threads, block shutdown or crash the process on Linux and macOS by keeping a
   scrape connection open. Scrape connections are no longer kept alive, so

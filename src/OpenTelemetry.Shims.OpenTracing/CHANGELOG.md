@@ -6,6 +6,10 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0-beta.1
+
+Released 2026-Dec-14
+
 * Updated OpenTelemetry core component version(s) to `1.22.0`.
   ([#8244](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8244))
 
