@@ -7,6 +7,10 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0
+
+Released 2026-Dec-14
+
 ## 1.22.0-rc.2
 
 Released 2026-Dec-14
