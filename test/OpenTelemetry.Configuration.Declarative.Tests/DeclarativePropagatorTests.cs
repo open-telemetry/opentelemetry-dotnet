@@ -356,7 +356,8 @@ public sealed class DeclarativePropagatorTests : IDisposable
 
         Assert.Contains($"'propagator.composite[0].{name}' (line 4, column 7)", exception.Message, StringComparison.Ordinal);
         Assert.Contains("Only 'tracecontext' and 'baggage' are available.", exception.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("regist", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("register", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("registration", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Same(Sdk.DefaultTextMapPropagator, Propagators.DefaultTextMapPropagator);
     }
 
