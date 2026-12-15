@@ -100,4 +100,4 @@ Notes](../../RELEASENOTES.md).
   `OTEL_DOTNET_SELF_DIAGNOSTICS_ENV_VARS` environment variables and the
   `OpenTelemetry:SelfDiagnostics` configuration section from earlier sources
   are ignored when a configuration file is used.
-  ([#TODO](https://github.com/open-telemetry/opentelemetry-dotnet/pull/TODO))
+  ([#8235](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8235))
