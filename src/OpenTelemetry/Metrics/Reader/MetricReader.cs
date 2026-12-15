@@ -62,12 +62,20 @@ public abstract partial class MetricReader : IDisposable
     private Func<Type, AggregationTemporality> temporalityFunc = CumulativeTemporalityPreferenceFunc;
     private int suppressObservableInstrumentsCollection;
     private int shutdownCount;
-    private int shutdownThreadId;
-    private int compositeShutdownThreadId;
+    private AsyncLocal<bool>? shutdownScope;
+    private AsyncLocal<bool>? compositeShutdownScope;
     private bool shutdownCollectionStarted;
+    private bool collectionFailedDuringShutdown;
     private TaskCompletionSource<bool>? collectionTcs;
     private PendingCollection? nextCollection;
     private BaseProvider? parentProvider;
+
+    private enum PendingWaitOutcome
+    {
+        Completed,
+        WaiterChanged,
+        Aborted,
+    }
 
     /// <summary>
     /// Gets or sets the metric reader temporality preference.
@@ -108,6 +116,9 @@ public abstract partial class MetricReader : IDisposable
 
     // Test hook invoked after a call to Collect has registered to wait for an in-progress collection.
     internal Action? WaitingForCollectionInProgress { get; set; }
+
+    internal bool IsCompositeShutdown
+        => Volatile.Read(ref this.compositeShutdownScope)?.Value == true;
 
     /// <summary>
     /// Attempts to collect the metrics, blocks the current thread until
@@ -165,6 +176,9 @@ public abstract partial class MetricReader : IDisposable
 
     internal bool CollectFromComposite(int timeoutMilliseconds = Timeout.Infinite)
         => this.Collect(timeoutMilliseconds, collectObservableInstruments: false);
+
+    internal bool CollectFromPeriodicWorker(int timeoutMilliseconds, Task shutdownSignaledTask)
+        => this.Collect(timeoutMilliseconds, collectObservableInstruments: true, abortWaitTask: shutdownSignaledTask);
 
     internal bool CollectForShutdown(int timeoutMilliseconds, bool collectObservableInstruments = true)
         => this.Collect(timeoutMilliseconds, collectObservableInstruments, isShutdownCollection: true);
@@ -269,7 +283,8 @@ public abstract partial class MetricReader : IDisposable
     /// </returns>
     internal virtual bool OnShutdownFromComposite(int timeoutMilliseconds)
     {
-        Volatile.Write(ref this.compositeShutdownThreadId, Environment.CurrentManagedThreadId);
+        var scope = new AsyncLocal<bool> { Value = true };
+        Volatile.Write(ref this.compositeShutdownScope, scope);
 
         try
         {
@@ -277,7 +292,7 @@ public abstract partial class MetricReader : IDisposable
         }
         finally
         {
-            Volatile.Write(ref this.compositeShutdownThreadId, 0);
+            scope.Value = false;
         }
     }
 
@@ -355,7 +370,11 @@ public abstract partial class MetricReader : IDisposable
             : startedAt + timeoutTicks;
     }
 
-    private bool Collect(int timeoutMilliseconds, bool collectObservableInstruments, bool isShutdownCollection = false)
+    private bool Collect(
+        int timeoutMilliseconds,
+        bool collectObservableInstruments,
+        bool isShutdownCollection = false,
+        Task? abortWaitTask = null)
     {
         Guard.ThrowIfInvalidTimeout(timeoutMilliseconds);
 
@@ -366,9 +385,9 @@ public abstract partial class MetricReader : IDisposable
             return false;
         }
 
-        var currentThreadId = Environment.CurrentManagedThreadId;
-        var isShutdownCaller = isShutdownCollection || Volatile.Read(ref this.shutdownThreadId) == currentThreadId;
-        if (collectObservableInstruments && Volatile.Read(ref this.compositeShutdownThreadId) == currentThreadId)
+        var isShutdownCaller = isShutdownCollection ||
+            (Volatile.Read(ref this.shutdownCount) != 0 && Volatile.Read(ref this.shutdownScope)?.Value == true);
+        if (collectObservableInstruments && this.IsCompositeShutdown)
         {
             collectObservableInstruments = false;
         }
@@ -380,11 +399,14 @@ public abstract partial class MetricReader : IDisposable
         var previousSucceeded = true;
         TaskCompletionSource<bool>? collectionInProgress;
         PendingCollection? pendingCollection = null;
+        Task? initialWaiterChangedTask = null;
         TaskCompletionSource<bool> tcs;
 
         lock (this.newTaskLock)
         {
-            if (!isShutdownCaller && (this.shutdownCollectionStarted || this.shutdownTcs.Task.IsCompleted))
+            if (this.shutdownTcs.Task.IsCompleted ||
+                (!isShutdownCaller && this.shutdownCollectionStarted) ||
+                (abortWaitTask != null && abortWaitTask.IsCompleted))
             {
                 return false;
             }
@@ -401,6 +423,7 @@ public abstract partial class MetricReader : IDisposable
                     // pending collection; join it rather than starting it ourselves.
                     pendingCollection = existingNext;
                     pendingCollection.RegisterWaiter(collectObservableInstruments, startedAt, deadlineTimestamp);
+                    initialWaiterChangedTask = pendingCollection.WaiterChangedTask;
                     tcs = pendingCollection;
                 }
                 else if (!this.CanStartCollectionLocked(isShutdownCaller))
@@ -430,62 +453,125 @@ public abstract partial class MetricReader : IDisposable
 
         if (!shouldRunCollect)
         {
-            if (collectionInProgress != null)
+            var registeredAsWaiter = true;
+            try
             {
-                this.WaitingForCollectionInProgress?.Invoke();
+                var waiterChangedTask = initialWaiterChangedTask;
+                var needElectionCheck = false;
 
-                if (Task.WaitAny([collectionInProgress.Task, this.shutdownTcs.Task], RemainingTimeout(timeoutMilliseconds, startedAt)) != 0)
+                if (collectionInProgress != null)
                 {
-                    this.AbandonPendingCollection(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
-                    return false;
+                    this.WaitingForCollectionInProgress?.Invoke();
+
+                    var waitIndex = abortWaitTask != null
+                        ? Task.WaitAny([collectionInProgress.Task, abortWaitTask, this.shutdownTcs.Task], RemainingTimeout(timeoutMilliseconds, startedAt))
+                        : Task.WaitAny([collectionInProgress.Task, this.shutdownTcs.Task], RemainingTimeout(timeoutMilliseconds, startedAt));
+
+                    if (waitIndex != 0)
+                    {
+                        return false;
+                    }
+
+                    // Propagate a failure from the preceding collection so measurements it
+                    // snapshotted and failed to export cannot be masked by a subsequent empty export.
+                    previousSucceeded = collectionInProgress.Task.GetAwaiter().GetResult();
+                    needElectionCheck = true;
                 }
 
-                // Propagate a failure from the preceding collection so measurements it
-                // snapshotted and failed to export cannot be masked by a subsequent empty export.
-                previousSucceeded = collectionInProgress.Task.GetAwaiter().GetResult();
-                var remainingMilliseconds = RemainingTimeout(timeoutMilliseconds, startedAt);
-
-                lock (this.newTaskLock)
+                while (true)
                 {
-                    if (ReferenceEquals(this.nextCollection, pendingCollection))
-                    {
-                        var cannotProceed =
-                            remainingMilliseconds == 0 ||
-                            this.shutdownTcs.Task.IsCompleted ||
-                            (!isShutdownCaller && this.shutdownCollectionStarted);
+                    var remainingMilliseconds = RemainingTimeout(timeoutMilliseconds, startedAt);
 
-                        if (cannotProceed)
+                    if (needElectionCheck)
+                    {
+                        TaskCompletionSource<bool>? waiterChangedToSignal = null;
+                        var abandoned = false;
+
+                        lock (this.newTaskLock)
                         {
-                            this.AbandonPendingCollectionLocked(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
+                            if (ReferenceEquals(this.nextCollection, pendingCollection))
+                            {
+                                var cannotProceed =
+                                    remainingMilliseconds == 0 ||
+                                    this.shutdownTcs.Task.IsCompleted ||
+                                    (!isShutdownCaller && this.shutdownCollectionStarted) ||
+                                    (abortWaitTask != null && abortWaitTask.IsCompleted);
+
+                                if (cannotProceed)
+                                {
+                                    this.AbandonPendingCollectionLocked(
+                                        pendingCollection!,
+                                        collectObservableInstruments,
+                                        isInfiniteWaiter,
+                                        deadlineTimestamp,
+                                        out waiterChangedToSignal);
+                                    registeredAsWaiter = false;
+                                    abandoned = true;
+                                }
+                                else if (this.collectionTcs == null &&
+                                         this.CanStartCollectionLocked(isShutdownCaller) &&
+                                         pendingCollection!.CanRun(startedAt, deadlineTimestamp, isShutdownCaller))
+                                {
+                                    shouldRunCollect = true;
+                                    this.StartNextCollectionLocked(ref collectObservableInstruments, isShutdownCaller);
+                                    registeredAsWaiter = false;
+                                }
+                                else
+                                {
+                                    waiterChangedTask = pendingCollection!.WaiterChangedTask;
+                                }
+                            }
+                            else
+                            {
+                                waiterChangedTask = null;
+                            }
+                        }
+
+                        waiterChangedToSignal?.TrySetResult(true);
+
+                        if (abandoned)
+                        {
                             return false;
                         }
 
-                        if (this.collectionTcs == null &&
-                            this.CanStartCollectionLocked(isShutdownCaller) &&
-                            pendingCollection!.CanRun(startedAt, deadlineTimestamp, isShutdownCaller))
+                        if (shouldRunCollect)
                         {
-                            shouldRunCollect = true;
-                            this.StartNextCollectionLocked(ref collectObservableInstruments, isShutdownCaller);
+                            // Some of the timeout was spent waiting for the collection which was in progress
+                            timeoutMilliseconds = remainingMilliseconds;
+                            break;
                         }
                     }
-                }
 
-                if (!shouldRunCollect)
-                {
-                    return this.WaitForPendingCollection(pendingCollection!, remainingMilliseconds, collectObservableInstruments, isInfiniteWaiter)
-                        && previousSucceeded;
-                }
+                    var waitOutcome = this.WaitForPendingCollection(
+                        pendingCollection!,
+                        remainingMilliseconds,
+                        waiterChangedTask,
+                        abortWaitTask,
+                        out var pendingResult);
 
-                // Some of the timeout was spent waiting for the collection which was in progress
-                timeoutMilliseconds = remainingMilliseconds;
+                    if (waitOutcome == PendingWaitOutcome.Completed)
+                    {
+                        registeredAsWaiter = false;
+                        return pendingResult &&
+                               previousSucceeded &&
+                               (!isShutdownCaller || !Volatile.Read(ref this.collectionFailedDuringShutdown));
+                    }
+
+                    if (waitOutcome == PendingWaitOutcome.WaiterChanged)
+                    {
+                        needElectionCheck = true;
+                        continue;
+                    }
+
+                    return false;
+                }
             }
-            else
+            finally
             {
-                return this.WaitForPendingCollection(
-                    pendingCollection!,
-                    RemainingTimeout(timeoutMilliseconds, startedAt),
-                    collectObservableInstruments,
-                    isInfiniteWaiter);
+                if (registeredAsWaiter)
+                {
+                    this.AbandonPendingCollection(pendingCollection!, collectObservableInstruments, isInfiniteWaiter, deadlineTimestamp);
+                }
             }
         }
 
@@ -509,13 +595,20 @@ public abstract partial class MetricReader : IDisposable
             // that they can start the next collection as soon as they are woken.
             lock (this.newTaskLock)
             {
+                if (!result && Volatile.Read(ref this.shutdownCount) != 0)
+                {
+                    Volatile.Write(ref this.collectionFailedDuringShutdown, true);
+                }
+
                 this.collectionTcs = null;
             }
 
             tcs.TrySetResult(result);
         }
 
-        var overallResult = previousSucceeded && result;
+        var overallResult = previousSucceeded &&
+                            result &&
+                            (!isShutdownCaller || !Volatile.Read(ref this.collectionFailedDuringShutdown));
         if (overallResult)
         {
             OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect succeeded.");
@@ -540,7 +633,8 @@ public abstract partial class MetricReader : IDisposable
         }
 
         var result = false;
-        Volatile.Write(ref this.shutdownThreadId, Environment.CurrentManagedThreadId);
+        var scope = new AsyncLocal<bool> { Value = true };
+        Volatile.Write(ref this.shutdownScope, scope);
         try
         {
             result = fromComposite
@@ -553,7 +647,7 @@ public abstract partial class MetricReader : IDisposable
         }
         finally
         {
-            Volatile.Write(ref this.shutdownThreadId, 0);
+            scope.Value = false;
             this.shutdownTcs.TrySetResult(result);
         }
 
@@ -571,7 +665,7 @@ public abstract partial class MetricReader : IDisposable
 
     // Must be called under lock (this.newTaskLock).
     private bool CanStartCollectionLocked(bool isShutdownCaller)
-        => isShutdownCaller || Volatile.Read(ref this.shutdownCount) == 0;
+        => !this.shutdownTcs.Task.IsCompleted && (isShutdownCaller || Volatile.Read(ref this.shutdownCount) == 0);
 
     // Must be called under lock (this.newTaskLock) when no collection is in progress.
     private TaskCompletionSource<bool> StartNextCollectionLocked(ref bool collectObservableInstruments, bool isShutdownCaller)
@@ -598,36 +692,88 @@ public abstract partial class MetricReader : IDisposable
         return tcs;
     }
 
-    private bool WaitForPendingCollection(
+    private PendingWaitOutcome WaitForPendingCollection(
         PendingCollection pending,
         int waitTimeoutMilliseconds,
-        bool collectObservableInstruments,
-        bool isInfiniteWaiter)
+        Task? waiterChangedTask,
+        Task? abortWaitTask,
+        out bool result)
     {
-        if (Task.WaitAny([pending.Task, this.shutdownTcs.Task], waitTimeoutMilliseconds) != 0)
+        result = false;
+
+        int waitIndex;
+        if (waiterChangedTask != null && abortWaitTask != null)
         {
-            this.AbandonPendingCollection(pending, collectObservableInstruments, isInfiniteWaiter);
-            return false;
+            waitIndex = Task.WaitAny([pending.Task, waiterChangedTask, abortWaitTask, this.shutdownTcs.Task], waitTimeoutMilliseconds);
+        }
+        else if (waiterChangedTask != null)
+        {
+            waitIndex = Task.WaitAny([pending.Task, waiterChangedTask, this.shutdownTcs.Task], waitTimeoutMilliseconds);
+        }
+        else if (abortWaitTask != null)
+        {
+            waitIndex = Task.WaitAny([pending.Task, abortWaitTask, this.shutdownTcs.Task], waitTimeoutMilliseconds);
+        }
+        else
+        {
+            waitIndex = Task.WaitAny([pending.Task, this.shutdownTcs.Task], waitTimeoutMilliseconds);
         }
 
-        return pending.Task.GetAwaiter().GetResult();
+        if (waitIndex == 0)
+        {
+            result = pending.Task.GetAwaiter().GetResult();
+            return PendingWaitOutcome.Completed;
+        }
+
+        if (waiterChangedTask != null && waitIndex == 1)
+        {
+            return PendingWaitOutcome.WaiterChanged;
+        }
+
+        return PendingWaitOutcome.Aborted;
     }
 
-    private void AbandonPendingCollection(PendingCollection pending, bool collectObservableInstruments, bool isInfiniteWaiter)
+    private void AbandonPendingCollection(
+        PendingCollection pending,
+        bool collectObservableInstruments,
+        bool isInfiniteWaiter,
+        long deadlineTimestamp)
     {
+        TaskCompletionSource<bool>? waiterChangedToSignal;
+
         lock (this.newTaskLock)
         {
-            this.AbandonPendingCollectionLocked(pending, collectObservableInstruments, isInfiniteWaiter);
+            this.AbandonPendingCollectionLocked(
+                pending,
+                collectObservableInstruments,
+                isInfiniteWaiter,
+                deadlineTimestamp,
+                out waiterChangedToSignal);
         }
+
+        waiterChangedToSignal?.TrySetResult(true);
     }
 
-    private void AbandonPendingCollectionLocked(PendingCollection pending, bool collectObservableInstruments, bool isInfiniteWaiter)
+    private void AbandonPendingCollectionLocked(
+        PendingCollection pending,
+        bool collectObservableInstruments,
+        bool isInfiniteWaiter,
+        long deadlineTimestamp,
+        out TaskCompletionSource<bool>? waiterChangedToSignal)
     {
-        pending.UnregisterWaiter(collectObservableInstruments, isInfiniteWaiter);
+        var leaderMayHaveChanged = pending.UnregisterWaiter(collectObservableInstruments, isInfiniteWaiter, deadlineTimestamp);
+        waiterChangedToSignal = null;
 
-        if (!pending.HasWaiters && ReferenceEquals(this.nextCollection, pending))
+        if (ReferenceEquals(this.nextCollection, pending))
         {
-            this.nextCollection = null;
+            if (!pending.HasWaiters)
+            {
+                this.nextCollection = null;
+            }
+            else if (leaderMayHaveChanged && this.collectionTcs == null)
+            {
+                waiterChangedToSignal = pending.ResetWaiterChanged();
+            }
         }
     }
 
@@ -669,10 +815,14 @@ public abstract partial class MetricReader : IDisposable
         private int observableWaiterCount;
         private int infiniteWaiterCount;
         private long maxFiniteDeadline = long.MinValue;
+        private List<long>? finiteDeadlines;
+        private TaskCompletionSource<bool> waiterChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool HasWaiters => this.waiterCount > 0;
 
         public bool RequiresObservableInstruments => this.observableWaiterCount > 0;
+
+        public Task WaiterChangedTask => this.waiterChanged.Task;
 
         public void RegisterWaiter(bool collectObservableInstruments, long? startedAt, long deadlineTimestamp)
         {
@@ -686,13 +836,18 @@ public abstract partial class MetricReader : IDisposable
             {
                 this.infiniteWaiterCount++;
             }
-            else if (deadlineTimestamp > this.maxFiniteDeadline)
+            else
             {
-                this.maxFiniteDeadline = deadlineTimestamp;
+                if (deadlineTimestamp > this.maxFiniteDeadline)
+                {
+                    this.maxFiniteDeadline = deadlineTimestamp;
+                }
+
+                (this.finiteDeadlines ??= []).Add(deadlineTimestamp);
             }
         }
 
-        public void UnregisterWaiter(bool collectObservableInstruments, bool isInfiniteWaiter)
+        public bool UnregisterWaiter(bool collectObservableInstruments, bool isInfiniteWaiter, long deadlineTimestamp)
         {
             this.waiterCount--;
             if (collectObservableInstruments)
@@ -703,7 +858,34 @@ public abstract partial class MetricReader : IDisposable
             if (isInfiniteWaiter)
             {
                 this.infiniteWaiterCount--;
+                return true;
             }
+
+            if (this.finiteDeadlines is { } deadlines &&
+                deadlines.Remove(deadlineTimestamp) &&
+                deadlineTimestamp == this.maxFiniteDeadline)
+            {
+                var max = long.MinValue;
+                foreach (var deadline in deadlines)
+                {
+                    if (deadline > max)
+                    {
+                        max = deadline;
+                    }
+                }
+
+                this.maxFiniteDeadline = max;
+                return true;
+            }
+
+            return false;
+        }
+
+        public TaskCompletionSource<bool> ResetWaiterChanged()
+        {
+            var previous = this.waiterChanged;
+            this.waiterChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return previous;
         }
 
         public bool CanRun(long? startedAt, long deadlineTimestamp, bool isShutdownCaller)

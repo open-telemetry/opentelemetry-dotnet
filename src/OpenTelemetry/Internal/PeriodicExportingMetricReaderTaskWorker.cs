@@ -73,6 +73,8 @@ internal sealed class PeriodicExportingMetricReaderTaskWorker : PeriodicExportin
             return false;
         }
 
+        this.SignalShutdown();
+
         if (this.workerTask == null)
         {
             return true;
@@ -116,6 +118,13 @@ internal sealed class PeriodicExportingMetricReaderTaskWorker : PeriodicExportin
             // the shutdown was requested before the worker started, as the thread worker does.
             while (true)
             {
+                if (this.IsShutdownSignaled || cancellationToken.IsCancellationRequested)
+                {
+                    OpenTelemetrySdkEventSource.Log.MetricReaderEvent("PeriodicExportingMetricReader calling MetricReader.Collect because Shutdown was triggered.");
+                    this.CollectOnShutdown();
+                    break;
+                }
+
                 var elapsedMilliseconds = Stopwatch.GetElapsedTime(startedAt).Ticks / TimeSpan.TicksPerMillisecond;
                 var timeout = schedule.GetTimeout(elapsedMilliseconds);
 
@@ -140,7 +149,7 @@ internal sealed class PeriodicExportingMetricReaderTaskWorker : PeriodicExportin
                     // Continue to check if shutdown was requested
                 }
 
-                if (cancellationToken.IsCancellationRequested)
+                if (cancellationToken.IsCancellationRequested || this.IsShutdownSignaled)
                 {
                     OpenTelemetrySdkEventSource.Log.MetricReaderEvent("PeriodicExportingMetricReader calling MetricReader.Collect because Shutdown was triggered.");
                     this.CollectOnShutdown();
@@ -160,7 +169,7 @@ internal sealed class PeriodicExportingMetricReaderTaskWorker : PeriodicExportin
                     OpenTelemetrySdkEventSource.Log.MetricReaderEvent("PeriodicExportingMetricReader calling MetricReader.Collect because the export interval has elapsed.");
                 }
 
-                this.MetricReader.Collect(this.CollectTimeoutMilliseconds);
+                this.CollectOnSchedule();
             }
         }
         catch (Exception ex)

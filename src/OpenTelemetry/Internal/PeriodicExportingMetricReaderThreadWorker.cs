@@ -72,6 +72,8 @@ internal sealed class PeriodicExportingMetricReaderThreadWorker : PeriodicExport
             return false;
         }
 
+        this.SignalShutdown();
+
         if (timeoutMilliseconds == Timeout.Infinite)
         {
             this.exporterThread.Join();
@@ -106,6 +108,13 @@ internal sealed class PeriodicExportingMetricReaderThreadWorker : PeriodicExport
 
         while (true)
         {
+            if (this.IsShutdownSignaled)
+            {
+                OpenTelemetrySdkEventSource.Log.MetricReaderEvent("PeriodicExportingMetricReader calling MetricReader.Collect because Shutdown was triggered.");
+                this.CollectOnShutdown();
+                return;
+            }
+
             var elapsedMilliseconds = Stopwatch.GetElapsedTime(startedAt).Ticks / TimeSpan.TicksPerMillisecond;
             var timeout = schedule.GetTimeout(elapsedMilliseconds);
             int index;
@@ -119,20 +128,23 @@ internal sealed class PeriodicExportingMetricReaderThreadWorker : PeriodicExport
                 return;
             }
 
+            if (index == 1 || this.IsShutdownSignaled)
+            {
+                OpenTelemetrySdkEventSource.Log.MetricReaderEvent("PeriodicExportingMetricReader calling MetricReader.Collect because Shutdown was triggered.");
+                this.CollectOnShutdown();
+                return;
+            }
+
             switch (index)
             {
                 case 0: // export
                     OpenTelemetrySdkEventSource.Log.MetricReaderEvent("PeriodicExportingMetricReader calling MetricReader.Collect because Export was triggered.");
-                    this.MetricReader.Collect(this.CollectTimeoutMilliseconds);
+                    this.CollectOnSchedule();
                     break;
-                case 1: // shutdown
-                    OpenTelemetrySdkEventSource.Log.MetricReaderEvent("PeriodicExportingMetricReader calling MetricReader.Collect because Shutdown was triggered.");
-                    this.CollectOnShutdown();
-                    return;
                 case WaitHandle.WaitTimeout: // timer
                     schedule.OnExportIntervalElapsed();
                     OpenTelemetrySdkEventSource.Log.MetricReaderEvent("PeriodicExportingMetricReader calling MetricReader.Collect because the export interval has elapsed.");
-                    this.MetricReader.Collect(this.CollectTimeoutMilliseconds);
+                    this.CollectOnSchedule();
                     break;
                 default:
                     break;

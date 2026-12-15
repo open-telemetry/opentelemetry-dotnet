@@ -8,14 +8,17 @@ Notes](../../RELEASENOTES.md).
 
 * Fixed `MeterProvider.ForceFlush()`, `MeterProvider.Shutdown()`, and
   `MetricReader.Collect()` returning `true` without exporting measurements
-  recorded before the call when another collection (for example a periodic
-  export or a concurrent `ForceFlush()`) was already in progress. Such a call
-  now waits for that collection and is answered by the next one. Also fixed
-  zero-timeout `Collect()`/`ForceFlush()` calls snapshotting and discarding
-  delta measurements, push `Collect()`/`ForceFlush()` calls on pull-only
-  readers blocking on active pull scrapes instead of failing immediately, and
-  `PeriodicExportingMetricReader.Shutdown()` ignoring a failed final export or
-  counting wait time against its per-export timeout.
+  recorded before the call when another collection was already in progress.
+  ([#8248](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8248))
+* Fixed zero-timeout `MetricReader.Collect()`, `MeterProvider.ForceFlush()`,
+  and `PeriodicExportingMetricReader.Shutdown()` calls discarding delta
+  measurements or reporting success without exporting.
+  ([#8248](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8248))
+* Fixed push `Collect()`/`ForceFlush()` calls on pull-only metric readers
+  blocking on active pull scrapes instead of failing immediately.
+  ([#8248](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8248))
+* Fixed `PeriodicExportingMetricReader.Shutdown()` ignoring a failed final
+  export or counting wait time against its per-export timeout.
   ([#8248](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8248))
 
 ## 1.22.0

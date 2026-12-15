@@ -11,6 +11,7 @@ namespace OpenTelemetry.Internal;
 /// </summary>
 internal abstract class PeriodicExportingMetricReaderWorker : IDisposable
 {
+    private readonly TaskCompletionSource<bool> shutdownSignaled = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int shutdownRequested;
     private int shutdownTimeoutMilliseconds = Timeout.Infinite;
     private long shutdownStartedAt;
@@ -65,6 +66,16 @@ internal abstract class PeriodicExportingMetricReaderWorker : IDisposable
     /// Gets the timeout in milliseconds of the collections started by the worker.
     /// </summary>
     protected int CollectTimeoutMilliseconds { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether shutdown has been signaled to the worker.
+    /// </summary>
+    protected bool IsShutdownSignaled => this.shutdownSignaled.Task.IsCompleted;
+
+    /// <summary>
+    /// Gets a task that completes when shutdown has been signaled to the worker.
+    /// </summary>
+    protected Task ShutdownSignaledTask => this.shutdownSignaled.Task;
 
     /// <summary>
     /// Starts the worker.
@@ -122,6 +133,18 @@ internal abstract class PeriodicExportingMetricReaderWorker : IDisposable
             Volatile.Write(ref this.shutdownTimeoutMilliseconds, timeoutMilliseconds);
         }
     }
+
+    /// <summary>
+    /// Signals waiters inside an ordinary periodic collection that shutdown has started.
+    /// </summary>
+    protected void SignalShutdown()
+        => this.shutdownSignaled.TrySetResult(true);
+
+    /// <summary>
+    /// Runs an ordinary scheduled or triggered collection that yields promptly if shutdown starts.
+    /// </summary>
+    protected void CollectOnSchedule()
+        => this.MetricReader.CollectFromPeriodicWorker(this.CollectTimeoutMilliseconds, this.ShutdownSignaledTask);
 
     /// <summary>
     /// Runs the final collection for shutdown and stores its result.
