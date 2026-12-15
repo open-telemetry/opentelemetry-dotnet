@@ -158,7 +158,7 @@ public static class ResourceBuilderExtensions
     /// <summary>
     /// Adds the operational criticality of the service to a <see cref="ResourceBuilder"/>
     /// following <a
-    /// href="https://github.com/open-telemetry/opentelemetry-specification/tree/main/specification/resource/semantic_conventions#service">semantic
+    /// href="https://github.com/open-telemetry/semantic-conventions/blob/v1.46.0/docs/registry/attributes/service.md#service-criticality">semantic
     /// conventions</a>.
     /// </summary>
     /// <param name="resourceBuilder"><see cref="ResourceBuilder"/>.</param>
