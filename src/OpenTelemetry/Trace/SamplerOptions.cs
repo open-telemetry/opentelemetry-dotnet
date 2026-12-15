@@ -73,7 +73,9 @@ public sealed class SamplerOptions
     /// </summary>
     /// <remarks>
     /// This value is initialized from <c>OTEL_TRACES_SAMPLER_ARG</c> when that value is a valid number.
-    /// Assigning <see langword="null"/> discards it and restores the default.
+    /// Assigning <see langword="null"/> discards any parsed value and restores the default.
+    /// An environment argument that could not be parsed as a finite number is still
+    /// reported when a ratio-based sampler is selected.
     /// </remarks>
     public double? TraceIdRatio { get; set; }
 
