@@ -23,11 +23,11 @@ internal sealed class OpenTelemetrySdkEventSource : EventSource, IConfigurationE
 #endif
 
     [NonEvent]
-    public void SpanProcessorException(string evnt, Exception ex)
+    public void SpanProcessorException(string methodName, Exception ex)
     {
         if (this.IsEnabled(EventLevel.Error, EventKeywords.All))
         {
-            this.SpanProcessorException(evnt, ex.ToInvariantString());
+            this.SpanProcessorException(methodName, ex.ToInvariantString());
         }
     }
 
@@ -86,11 +86,11 @@ internal sealed class OpenTelemetrySdkEventSource : EventSource, IConfigurationE
     }
 
     [NonEvent]
-    public void TracerProviderException(string evnt, Exception ex)
+    public void TracerProviderException(string methodName, Exception ex)
     {
         if (this.IsEnabled(EventLevel.Error, EventKeywords.All))
         {
-            this.TracerProviderException(evnt, ex.ToInvariantString());
+            this.TracerProviderException(methodName, ex.ToInvariantString());
         }
     }
 
@@ -185,8 +185,8 @@ internal sealed class OpenTelemetrySdkEventSource : EventSource, IConfigurationE
     }
 
     [Event(4, Message = "Unknown error in SpanProcessor event '{0}': '{1}'.", Level = EventLevel.Error)]
-    public void SpanProcessorException(string evnt, string ex)
-        => this.WriteEvent(4, evnt, ex);
+    public void SpanProcessorException(string methodName, string ex)
+        => this.WriteEvent(4, methodName, ex);
 
     [Event(8, Message = "Calling method '{0}' with invalid argument '{1}', issue '{2}'.", Level = EventLevel.Warning)]
     public void InvalidArgument(string methodName, string argumentName, string issue)
@@ -205,8 +205,8 @@ internal sealed class OpenTelemetrySdkEventSource : EventSource, IConfigurationE
         => this.WriteEvent(25, name, id);
 
     [Event(28, Message = "Unknown error in TracerProvider '{0}': '{1}'.", Level = EventLevel.Error)]
-    public void TracerProviderException(string evnt, string ex)
-        => this.WriteEvent(28, evnt, ex);
+    public void TracerProviderException(string methodName, string ex)
+        => this.WriteEvent(28, methodName, ex);
 
     [Event(31, Message = "'{0}' exporting to '{1}' dropped '0' items.", Level = EventLevel.Informational)]
     public void NoDroppedExportProcessorItems(string exportProcessorName, string exporterName)

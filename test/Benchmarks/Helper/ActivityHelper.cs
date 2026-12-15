@@ -67,9 +67,9 @@ internal static class ActivityHelper
             links,
             startTime: startTimestamp);
 
-        foreach (var evnt in events)
+        foreach (var activityEvent in events)
         {
-            activity!.AddEvent(evnt);
+            activity!.AddEvent(activityEvent);
         }
 
         activity!.SetEndTime(endTimestamp);

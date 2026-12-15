@@ -97,4 +97,29 @@
     </ItemGroup>
   </Target>
 
+  <!--
+    The .NET 10.0.16 ARM64 iOS simulator Hot Reload library has mismatched
+    signing timestamps. Match its Mach-O UUID after the SDK post-processes the
+    bundle and remove its existing signature before signing. Remove this
+    temporary workaround at the next .NET SDK bump.
+  -->
+  <Target Name="RemoveInvalidHotReloadSignature"
+          BeforeTargets="_CodesignAppBundle"
+          Condition="'$(TargetFramework)' == 'net10.0-ios'
+                      And '$(RuntimeIdentifier)' == 'iossimulator-arm64'
+                      And '$(EnableCodeSigning)' != 'false'
+                      And '$(AppBundleDir)' != ''
+                      And $([MSBuild]::IsOSPlatform('OSX'))">
+    <PropertyGroup>
+      <_HotReloadLibrary>$([MSBuild]::NormalizePath('$(AppBundleDir)', 'libmono-component-hot_reload.dylib'))</_HotReloadLibrary>
+    </PropertyGroup>
+    <Exec Command="/usr/bin/xcrun dwarfdump --uuid &quot;$(_HotReloadLibrary)&quot;"
+          ConsoleToMSBuild="true"
+          Condition="Exists('$(_HotReloadLibrary)')">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_HotReloadLibraryUuid" />
+    </Exec>
+    <Exec Command="/usr/bin/codesign --remove-signature &quot;$(_HotReloadLibrary)&quot;"
+          Condition="$(_HotReloadLibraryUuid.ToUpperInvariant().StartsWith('UUID: 466FCE06-3451-37EE-91D4-526E99915ABD '))" />
+  </Target>
+
 </Project>

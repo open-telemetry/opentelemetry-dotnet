@@ -177,4 +177,45 @@ public class FileBlobTests
 
         Assert.False(blob.TryWrite([]));
     }
+
+    [Fact]
+    public void BlobOperations_DirectoryIsNoLongerTrusted_PreserveBlob()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = Path.Combine(temp.Path, PersistentStorageHelper.GetUniqueFileName(".blob"));
+        var data = new byte[] { 1, 2, 3 };
+        File.WriteAllBytes(path, data);
+        var blob = new FileBlob(path, directorySizeTracker: null, isDirectoryTrusted: () => false);
+
+        Assert.False(blob.TryRead(out var content));
+        Assert.Null(content);
+        Assert.False(blob.TryLease(1000));
+        Assert.False(blob.TryWrite([4, 5, 6]));
+        Assert.False(blob.TryDelete());
+        Assert.Equal([path], Directory.GetFiles(temp.Path));
+        Assert.Equal(data, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void TryRead_BlobRemovedDuringDirectoryRecheck_DiscardsContent()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = Path.Combine(temp.Path, PersistentStorageHelper.GetUniqueFileName(".blob"));
+        File.WriteAllBytes(path, [1, 2, 3]);
+
+        var checks = 0;
+        var blob = new FileBlob(path, directorySizeTracker: null, isDirectoryTrusted: () =>
+        {
+            if (++checks == 2)
+            {
+                File.Delete(path);
+            }
+
+            return true;
+        });
+
+        Assert.False(blob.TryRead(out var content));
+        Assert.Null(content);
+        Assert.Equal(2, checks);
+    }
 }
