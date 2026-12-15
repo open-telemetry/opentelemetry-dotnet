@@ -11,6 +11,10 @@ Notes](../../RELEASENOTES.md).
   the [`service.criticality` resource attribute](https://github.com/open-telemetry/semantic-conventions/blob/v1.46.0/docs/registry/attributes/service.md#service-criticality).
   ([#7725](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7725))
 
+* Updated the schema URL of resources created by the SDK to use OpenTelemetry
+  Semantic Conventions version `1.46.0`.
+  ([#7725](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7725))
+
 ## 1.22.0
 
 Released 2026-Dec-14

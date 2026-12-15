@@ -176,10 +176,8 @@ public static class ResourceBuilderExtensions
             [ResourceSemanticConventions.AttributeServiceCriticality] = serviceCriticality,
         };
 
-        // TODO Specify the schema URL once https://github.com/open-telemetry/semantic-conventions/pull/4054 is merged and released
-
 #pragma warning disable CA1062 // Validate arguments of public methods - needed for netstandard2.1
-        return resourceBuilder.AddResource(new Resource(resourceAttributes));
+        return resourceBuilder.AddResource(new Resource(resourceAttributes, SchemaUrls.Get(SemanticConventionsVersion.Current)));
 #pragma warning restore CA1062 // Validate arguments of public methods - needed for netstandard2.1
     }
 }

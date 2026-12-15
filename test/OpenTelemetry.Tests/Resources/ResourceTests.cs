@@ -746,6 +746,7 @@ public sealed class ResourceTests : IDisposable
         // Assert
         var attributes = resource.Attributes;
         Assert.Contains(new KeyValuePair<string, object>("service.criticality", "very-important"), attributes);
+        Assert.StartsWith("https://opentelemetry.io/schemas/", resource.SchemaUrl, StringComparison.Ordinal);
     }
 
     internal static void ValidateTelemetrySdkAttributes(IEnumerable<KeyValuePair<string, object>> attributes)

@@ -6,6 +6,10 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+* Updated the schema URL of resources created by the host environment resource
+  detector to use OpenTelemetry Semantic Conventions version `1.46.0`.
+  ([#7725](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7725))
+
 ## 1.22.0
 
 Released 2026-Dec-14
