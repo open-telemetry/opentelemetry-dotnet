@@ -3,10 +3,8 @@
 
 using System.Net;
 using System.Net.Http.Headers;
-#if NET
-using System.Security.Cryptography;
-#endif
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient.Grpc;
+using OpenTelemetry.Internal;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient;
 
@@ -50,43 +48,16 @@ internal static class OtlpRetry
 
     private static readonly TimeSpan MinThrottleDelay = TimeSpan.FromMilliseconds(MinThrottleDelayMilliseconds);
 
-#if !NET
-    private static readonly Random Random = new();
-#endif
-
-    public static bool TryGetHttpRetryResult(ExportClientHttpResponse response, int retryDelayInMilliSeconds, out RetryResult retryResult)
+    public static bool TryGetHttpRetryResult(ExportClientHttpResponse response, int retryDelayMilliseconds, out RetryResult retryResult)
     {
-        if (response.StatusCode is { } statusCode)
+        retryResult = default;
+        if (IsDeadlineExceeded(response.DeadlineUtc) || !IsRetryable(response))
         {
-            return TryGetRetryResult(statusCode, IsHttpStatusCodeRetryable, response.DeadlineUtc, response.Headers, TryGetHttpRetryDelay, retryDelayInMilliSeconds, out retryResult);
-        }
-        else
-        {
-            if (!IsHttpRequestExceptionRetryable(response.Exception))
-            {
-                retryResult = default;
-                return false;
-            }
-
-            // No HTTP status code means the request failed without a response
-            // (e.g. a timeout or network failure). Honor the deadline so that
-            // total batch export time does not exceed the configured timeout.
-            if (IsDeadlineExceeded(response.DeadlineUtc))
-            {
-                retryResult = default;
-                return false;
-            }
-
-            var delay = TimeSpan.FromMilliseconds(GetRandomNumber(0, retryDelayInMilliSeconds));
-            if (!WouldExceedDeadline(response.DeadlineUtc, delay))
-            {
-                retryResult = new RetryResult(false, delay, CalculateNextRetryDelay(retryDelayInMilliSeconds));
-                return true;
-            }
-
-            retryResult = default;
             return false;
         }
+
+        var throttleDelay = ClampThrottleDelay(TryGetHttpRetryDelay(response.Headers));
+        return TryCreateRetryResult(response.DeadlineUtc, throttleDelay, retryDelayMilliseconds, out retryResult);
     }
 
     /// <summary>
@@ -104,7 +75,7 @@ internal static class OtlpRetry
             return false;
         }
 
-        var throttleDelay = GrpcStatusDeserializer.TryGetGrpcRetryDelay(response.GrpcStatusDetailsHeader);
+        var throttleDelay = GrpcStatusDeserializer.TryGetGrpcRetryDelay(response.GrpcStatusDetailsHeader, response.Status.Value.StatusCode);
         return IsGrpcStatusCodeRetryable(response.Status.Value.StatusCode, throttleDelay.HasValue);
     }
 
@@ -117,15 +88,9 @@ internal static class OtlpRetry
     /// <see langword="true"/> if the failure is retryable; otherwise, <see langword="false"/>.
     /// </returns>
     public static bool IsRetryable(ExportClientHttpResponse response)
-    {
-        if (response.StatusCode is { } statusCode)
-        {
-            var throttleDelay = TryGetHttpRetryDelay(statusCode, response.Headers);
-            return IsHttpStatusCodeRetryable(statusCode, throttleDelay.HasValue);
-        }
-
-        return IsHttpRequestExceptionRetryable(response.Exception);
-    }
+        => response.StatusCode is { } statusCode
+            ? IsHttpStatusCodeRetryable(statusCode)
+            : IsHttpRequestExceptionRetryable(response.Exception);
 
     public static bool TryGetGrpcRetryResult(ExportClientGrpcResponse response, int retryDelayMilliseconds, out RetryResult retryResult)
     {
@@ -133,14 +98,12 @@ internal static class OtlpRetry
 
         if (response.Status != null)
         {
-            var nextRetryDelayMilliseconds = retryDelayMilliseconds;
-
             if (IsDeadlineExceeded(response.DeadlineUtc))
             {
                 return false;
             }
 
-            var throttleDelay = ClampThrottleDelay(GrpcStatusDeserializer.TryGetGrpcRetryDelay(response.GrpcStatusDetailsHeader));
+            var throttleDelay = ClampThrottleDelay(GrpcStatusDeserializer.TryGetGrpcRetryDelay(response.GrpcStatusDetailsHeader, response.Status.Value.StatusCode));
             var retryable = IsGrpcStatusCodeRetryable(response.Status.Value.StatusCode, throttleDelay.HasValue);
 
             if (!retryable)
@@ -148,85 +111,27 @@ internal static class OtlpRetry
                 return false;
             }
 
-            var delayDuration = throttleDelay ?? TimeSpan.FromMilliseconds(GetRandomNumber(0, nextRetryDelayMilliseconds));
-
-            if (WouldExceedDeadline(response.DeadlineUtc, delayDuration))
-            {
-                return false;
-            }
-
-            if (throttleDelay is { } throttleDelayValue)
-            {
-                try
-                {
-                    // TODO: Consider making nextRetryDelayMilliseconds a double to avoid the need for convert/overflow handling
-                    nextRetryDelayMilliseconds = Convert.ToInt32(throttleDelayValue.TotalMilliseconds);
-                }
-                catch (OverflowException)
-                {
-                    nextRetryDelayMilliseconds = MaxBackoffMilliseconds;
-                }
-            }
-
-            nextRetryDelayMilliseconds = CalculateNextRetryDelay(nextRetryDelayMilliseconds);
-            retryResult = new RetryResult(throttleDelay.HasValue, delayDuration, nextRetryDelayMilliseconds);
-            return true;
+            return TryCreateRetryResult(response.DeadlineUtc, throttleDelay, retryDelayMilliseconds, out retryResult);
         }
 
         return false;
     }
 
-    private static bool TryGetRetryResult<TStatusCode, TCarrier>(TStatusCode statusCode, Func<TStatusCode, bool, bool> isRetryable, DateTime? deadline, TCarrier carrier, Func<TStatusCode, TCarrier, TimeSpan?> throttleGetter, int nextRetryDelayMilliseconds, out RetryResult retryResult)
+    private static bool TryCreateRetryResult(DateTime? deadline, TimeSpan? throttleDelay, int nextRetryDelayMilliseconds, out RetryResult retryResult)
     {
-        retryResult = default;
-
-        // TODO: Consider introducing a fixed max number of retries (e.g. max 5 retries).
-        // The spec does not specify a max number of retries, but it may be bad to not cap the number of attempts.
-        // Without a max number of retry attempts, retries would continue until the deadline.
-        // Maybe this is ok? However, it may lead to an unexpected behavioral change. For example:
-        //    1) When using a batch processor, a longer delay due to repeated
-        //       retries up to the deadline may lead to a higher chance that the queue will be exhausted.
-        //    2) When using the simple processor, a longer delay due to repeated
-        //       retries up to the deadline will lead to a prolonged blocking call.
-        // if (attemptCount >= MaxAttempts)
-        // {
-        //     return false
-        // }
-
-        if (IsDeadlineExceeded(deadline))
-        {
-            return false;
-        }
-
-        var throttleDelay = ClampThrottleDelay(throttleGetter(statusCode, carrier));
-        var retryable = isRetryable(statusCode, throttleDelay.HasValue);
-        if (!retryable)
-        {
-            return false;
-        }
-
         var delayDuration = throttleDelay ?? TimeSpan.FromMilliseconds(GetRandomNumber(0, nextRetryDelayMilliseconds));
 
         if (WouldExceedDeadline(deadline, delayDuration))
         {
+            retryResult = default;
             return false;
         }
 
-        if (throttleDelay.HasValue)
-        {
-            try
-            {
-                // TODO: Consider making nextRetryDelayMilliseconds a double to avoid the need for convert/overflow handling
-                nextRetryDelayMilliseconds = Convert.ToInt32(throttleDelay.Value.TotalMilliseconds);
-            }
-            catch (OverflowException)
-            {
-                nextRetryDelayMilliseconds = MaxBackoffMilliseconds;
-            }
-        }
+        var nextRetryDelay = throttleDelay is { } throttleDelayValue
+            ? CalculateNextRetryDelay(throttleDelayValue)
+            : CalculateNextRetryDelay(nextRetryDelayMilliseconds);
 
-        nextRetryDelayMilliseconds = CalculateNextRetryDelay(nextRetryDelayMilliseconds);
-        retryResult = new RetryResult(throttleDelay.HasValue, delayDuration, nextRetryDelayMilliseconds);
+        retryResult = new RetryResult(throttleDelay.HasValue, delayDuration, nextRetryDelay);
         return true;
     }
 
@@ -256,24 +161,35 @@ internal static class OtlpRetry
     private static TimeSpan? ClampThrottleDelay(TimeSpan? throttleDelay)
         => throttleDelay is { } delay && delay < MinThrottleDelay ? MinThrottleDelay : throttleDelay;
 
-    private static int CalculateNextRetryDelay(int nextRetryDelayMilliseconds)
+    private static int CalculateNextRetryDelay(TimeSpan throttleDelay)
     {
-        var nextMilliseconds = nextRetryDelayMilliseconds * BackoffMultiplier;
-        nextMilliseconds = Math.Min(nextMilliseconds, MaxBackoffMilliseconds);
+        var throttleDelayMilliseconds = throttleDelay.TotalMilliseconds;
+        if (throttleDelayMilliseconds >= MaxBackoffMilliseconds)
+        {
+            return MaxBackoffMilliseconds;
+        }
 
-        // Clamp to a non-zero minimum so the backoff cannot collapse to zero
-        return Math.Max(Convert.ToInt32(nextMilliseconds), MinThrottleDelayMilliseconds);
+        if (throttleDelayMilliseconds <= 0)
+        {
+            return MinThrottleDelayMilliseconds;
+        }
+
+        return CalculateNextRetryDelay(Convert.ToInt32(throttleDelayMilliseconds));
     }
 
-    private static TimeSpan? TryGetHttpRetryDelay(HttpStatusCode statusCode, HttpResponseHeaders? responseHeaders)
+    private static int CalculateNextRetryDelay(int nextRetryDelayMilliseconds)
     {
-#if NETSTANDARD2_1_OR_GREATER || NET
-        var isRetryable = statusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable;
-#else
-        var isRetryable = statusCode is (HttpStatusCode)429 or HttpStatusCode.ServiceUnavailable;
-#endif
+        var nextMilliseconds = Math.Min(nextRetryDelayMilliseconds * BackoffMultiplier, MaxBackoffMilliseconds);
 
-        if (!isRetryable || responseHeaders?.RetryAfter is not { } retryAfter)
+        // Clamp to a non-zero minimum so the backoff cannot collapse to zero
+        return nextMilliseconds <= MinThrottleDelayMilliseconds
+            ? MinThrottleDelayMilliseconds
+            : Convert.ToInt32(nextMilliseconds);
+    }
+
+    private static TimeSpan? TryGetHttpRetryDelay(HttpResponseHeaders? responseHeaders)
+    {
+        if (responseHeaders?.RetryAfter is not { } retryAfter)
         {
             return null;
         }
@@ -307,9 +223,10 @@ internal static class OtlpRetry
     };
 
 #pragma warning disable IDE0072 // Add missing cases
-    private static bool IsHttpStatusCodeRetryable(HttpStatusCode statusCode, bool hasRetryDelay) => statusCode switch
+    private static bool IsHttpStatusCodeRetryable(HttpStatusCode statusCode) => statusCode switch
 #pragma warning restore IDE0072 // Add missing cases
     {
+        HttpStatusCode.RequestTimeout => true,
 #if NETSTANDARD2_1_OR_GREATER || NET
         HttpStatusCode.TooManyRequests => true,
 #else
@@ -337,7 +254,7 @@ internal static class OtlpRetry
 
         if (httpRequestException.StatusCode is { } statusCode)
         {
-            return IsHttpStatusCodeRetryable(statusCode, false);
+            return IsHttpStatusCodeRetryable(statusCode);
         }
 
         var httpRequestError = httpRequestException.HttpRequestError;
@@ -365,18 +282,7 @@ internal static class OtlpRetry
             return min;
         }
 
-#if NET
-        return RandomNumberGenerator.GetInt32(min, max);
-#else
-        // TODO: Implement this better to minimize lock contention.
-        // Consider pulling in Random.Shared implementation.
-        lock (Random)
-        {
-#pragma warning disable CA5394 // Do not use insecure randomness
-            return Random.Next(min, max);
-#pragma warning restore CA5394 // Do not use insecure randomness
-        }
-#endif
+        return ThreadSafeRandom.Next(min, max);
     }
 
     public readonly struct RetryResult

@@ -91,7 +91,7 @@ public class OtlpExporterOptions : IOtlpExporterOptions
     internal OtlpExporterOptions(
         OtlpExporterOptionsConfigurationType configurationType)
         : this(
-            configuration: new ConfigurationBuilder().AddEnvironmentVariables().Build(),
+            configuration: EnvironmentVariablesConfiguration.Create(),
             configurationType,
             defaultBatchOptions: new())
     {
@@ -131,7 +131,18 @@ public class OtlpExporterOptions : IOtlpExporterOptions
 #pragma warning disable CA5400 // HttpClient is created without enabling CheckCertificateRevocationList
             // CheckCertificateRevocationList is not explicitly enabled as it
             // breaks TLS certificate validation in offline/air-gapped environments.
-            return new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true)
+            var handler = new HttpClientHandler { AllowAutoRedirect = false };
+
+#if NET
+            if (!OperatingSystem.IsBrowser())
+            {
+                handler.UseCookies = false;
+            }
+#else
+            handler.UseCookies = false;
+#endif
+
+            return new HttpClient(handler, disposeHandler: true)
             {
                 MaxResponseContentBufferSize = this.MaxResponseSizeBytes,
                 Timeout = timeout,
@@ -202,9 +213,11 @@ public class OtlpExporterOptions : IOtlpExporterOptions
     /// <list type="bullet">
     /// <item>The size is measured on the serialized payload before any
     /// compression selected by <see cref="Compression"/> is applied.</item>
-    /// <item>A batch whose serialized payload exceeds this size is not sent, and
-    /// is dropped in its entirety. Set this to match the request size limit of
-    /// the receiver being exported to.</item>
+    /// <item>A batch of spans or log records whose serialized payload exceeds
+    /// this size is not sent, and is dropped in its entirety. A batch of metrics
+    /// is sent as several requests of at most this size instead, and only a
+    /// metric point which exceeds this size on its own is dropped. Set this to
+    /// match the request size limit of the receiver being exported to.</item>
     /// <item>The buffer used to serialize is grown on demand, so raising this
     /// value does not by itself increase memory use.</item>
     /// <item>Accepted values run from <c>750000</c>, the size the serialization
@@ -261,7 +274,17 @@ public class OtlpExporterOptions : IOtlpExporterOptions
     /// <summary>
     /// Gets or sets the export processor type to be used with the OpenTelemetry Protocol Exporter. The default value is <see cref="ExportProcessorType.Batch"/>.
     /// </summary>
-    /// <remarks>Note: This only applies when exporting traces.</remarks>
+    /// <remarks>
+    /// <para>Note: This only applies when exporting traces.</para>
+    /// <para>
+    /// With <see cref="ExportProcessorType.Simple"/> each span is exported on its own as soon as it has ended,
+    /// but by a thread of the processor and not by the thread which ended the span. At most 2048 spans wait
+    /// to be exported, and a span which ends while that many are waiting is dropped.
+    /// Call <c>ForceFlush()</c> and check its result before relying on pending exports being complete.
+    /// On single-threaded platforms a flush triggers export without waiting and returns <see langword="false"/>
+    /// while exports are still pending.
+    /// </para>
+    /// </remarks>
     public ExportProcessorType ExportProcessorType
     {
         get => this.exportProcessorType ?? ExportProcessorType.Batch;

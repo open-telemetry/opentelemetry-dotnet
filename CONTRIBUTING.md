@@ -242,11 +242,10 @@ Open a pull request against the main `opentelemetry-dotnet` repo.
 * Include usage examples in the summary, where applicable.
 * Include benchmarks (before/after) in the summary, for contributions that are
   performance enhancements.
-* We are open to bot generated PRs or AI/LLM assisted PRs. Actually, we are
-  using
-  [dependabot](https://docs.github.com/en/code-security/dependabot/dependabot-security-updates/configuring-dependabot-security-updates)
-  to automate the security updates. However, if you use bots to generate spam
-  PRs (e.g. incorrect, noisy, non-improvements, unintelligible, trying to sell
+* We are open to bot generated PRs or AI/LLM assisted PRs. For example, we use
+  [renovate](https://github.com/renovatebot/renovate)
+  to automate the dependency updates. However, if you use agents or bots to generate
+  spam PRs (e.g. incorrect, noisy, non-improvements, unintelligible, trying to sell
   your product, etc.), we might close the PR right away with a warning, and if
   you keep doing so, we might block your user account.
 

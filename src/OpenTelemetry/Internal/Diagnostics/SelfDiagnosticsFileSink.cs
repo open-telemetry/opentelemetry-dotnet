@@ -60,6 +60,11 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
     private static readonly string ProcessIdentity = BuildProcessIdentity();
 
     private readonly string logDirectory;
+
+    // The paths of the files created under bounded retention that have not been pruned yet,
+    // shared by the sinks of one SelfDiagnosticsSinkManager. Only these files are retained and
+    // pruned. Accessed from the dispatcher's pump thread only.
+    private readonly HashSet<string> createdFiles;
     private readonly long fileSizeLimitBytes;
     private readonly int maxRetainedFiles;
     private readonly TimeSpan retryInterval;
@@ -80,6 +85,7 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
     private int fileIndex;
     private bool retentionSeeded;
     private DateTime nextOpenAttemptUtc = DateTime.MinValue;
+    private bool announceLogFile;
     private bool failureReported;
     private bool startupMessageEmitted;
     private volatile bool disposed;
@@ -92,14 +98,18 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
         Action<string>? reportError = null,
         TimeSpan? retryInterval = null,
         string? excludeFromPruning = null,
-        Func<DateTime>? utcNow = null)
+        Func<DateTime>? utcNow = null,
+        bool announceLogFile = true,
+        HashSet<string>? createdFiles = null)
     {
         this.logDirectory = logDirectory;
+        this.createdFiles = createdFiles ?? new(StringComparer.Ordinal);
         this.preambleFactory = preambleFactory;
         this.reportError = reportError;
         this.retryInterval = retryInterval ?? DefaultRetryInterval;
         this.excludeFromPruning = excludeFromPruning;
         this.utcNow = utcNow ?? (() => DateTime.UtcNow);
+        this.announceLogFile = announceLogFile;
 
         // FileSizeLimitKilobytes <= 0 disables size-based rollover (treated as unlimited).
         this.fileSizeLimitBytes = (long)Math.Max(0, fileSizeLimitKilobytes) * 1024;
@@ -223,6 +233,9 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
     internal static string CreateFallbackProcessIdentity(Guid processInstanceId)
         => $"unknown-{processInstanceId:N}";
 
+    internal void UpdateAnnouncement(bool announceLogFile)
+        => this.announceLogFile = announceLogFile;
+
     private static string BuildProcessIdentity()
     {
         try
@@ -256,7 +269,12 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
     private static int ParseFileIndex(string path)
     {
         var name = Path.GetFileNameWithoutExtension(path);
+
+#if NET11_0_OR_GREATER
+        var separator = name.LastIndexOf('-', StringComparison.Ordinal);
+#else
         var separator = name.LastIndexOf('-');
+#endif
 
         if (separator < 0 || separator >= name.Length - 1)
         {
@@ -277,6 +295,27 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
     private static bool IsSamePath(string path, string? other)
         => other is not null && string.Equals(path, other, StringComparison.OrdinalIgnoreCase);
 
+    // The modification time of a file that something else replaced can be unreadable (for
+    // example outside the range of DateTime). Such a file sorts as the oldest.
+    private static DateTime GetLastWriteTimeUtcOrMinValue(string path)
+    {
+        try
+        {
+            return File.GetLastWriteTimeUtc(path);
+        }
+        catch (Exception)
+        {
+            return DateTime.MinValue;
+        }
+    }
+
+    // An index that cannot be incremented is not one this process wrote.
+    private static int ParseSeedIndex(string path)
+    {
+        var index = ParseFileIndex(path);
+        return index == int.MaxValue ? 0 : index;
+    }
+
     private static void CreateLogDirectory(string path)
     {
 #if NET
@@ -295,7 +334,7 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
         // The index is always past any file already in the series, so the name is expected to
         // be free; an existing entry is most likely a symbolic link planted by another user of
         // the log directory. FileMode.CreateNew fails instead of following it (and writing into
-        // its target), and the next attempt moves on to the next index.
+        // its target), and the caller then tries again with a different name.
         // FileShare.Read lets external tools tail the log while it's open.
 #if NET
         var options = new FileStreamOptions
@@ -346,18 +385,27 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
                     // historical path in memory when none of them will be pruned.
                     foreach (var existing in existingFiles)
                     {
-                        this.fileIndex = Math.Max(this.fileIndex, ParseFileIndex(existing));
+                        this.fileIndex = Math.Max(this.fileIndex, ParseSeedIndex(existing));
                     }
                 }
                 else
                 {
-                    // Seed bounded retention across sink recreations (e.g. hot-reload) and
-                    // continue the index series from the highest file already on disk.
-                    foreach (var existing in existingFiles.OrderBy(File.GetLastWriteTimeUtc))
+                    // Seed bounded retention across sink recreations (e.g. hot-reload) with the
+                    // files that are still there and were created under bounded retention.
+                    // Every matching name moves the index on, so that it is stepped over.
+                    var retained = new List<string>();
+
+                    foreach (var existing in existingFiles)
                     {
-                        this.retainedFiles.Add(existing);
-                        this.fileIndex = Math.Max(this.fileIndex, ParseFileIndex(existing));
+                        this.fileIndex = Math.Max(this.fileIndex, ParseSeedIndex(existing));
+
+                        if (this.createdFiles.Contains(existing))
+                        {
+                            retained.Add(existing);
+                        }
                     }
+
+                    this.retainedFiles.AddRange(retained.OrderBy(GetLastWriteTimeUtcOrMinValue));
                 }
 
                 this.retentionSeeded = true;
@@ -367,7 +415,25 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
             var fileName = $"otel-dotnet-{ProcessIdentity}-{this.fileIndex}.log";
             var filePath = Path.Combine(this.logDirectory, fileName);
 
-            var stream = OpenLogFile(filePath);
+            FileStream stream;
+
+            try
+            {
+                stream = OpenLogFile(filePath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The name is already in use (or otherwise cannot be created). Names of the
+                // form above are predictable, so rather than waiting out the retry interval
+                // and then trying the next predictable name, try once straight away with a
+                // name that cannot be known in advance. A further failure is handled below.
+                filePath = Path.Combine(
+                    this.logDirectory,
+                    $"otel-dotnet-{ProcessIdentity}-{Guid.NewGuid():N}-{this.fileIndex}.log");
+
+                stream = OpenLogFile(filePath);
+            }
+
             var newWriter = new StreamWriter(stream, Utf8NoBom) { AutoFlush = false };
 
             this.CurrentFilePath = filePath;
@@ -378,13 +444,19 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
 
             if (this.maxRetainedFiles > 0)
             {
+                this.createdFiles.Add(filePath);
                 this.retainedFiles.Add(filePath);
                 this.PruneOldFiles();
+            }
+            else
+            {
+                // The name may have been recorded for a file that has since been removed.
+                this.createdFiles.Remove(filePath);
             }
 
             this.WriteFilePrologue();
 
-            if (!this.startupMessageEmitted)
+            if (this.announceLogFile && !this.startupMessageEmitted)
             {
                 this.startupMessageEmitted = true;
                 try
@@ -484,6 +556,7 @@ internal sealed class SelfDiagnosticsFileSink : ISelfDiagnosticsSink
                     File.Delete(oldest);
                 }
 
+                this.createdFiles.Remove(oldest);
                 this.retainedFiles.RemoveAt(index);
             }
             catch

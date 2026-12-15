@@ -58,11 +58,42 @@ public class OtlpExporterOptionsExtensionsTests
     [InlineData("key1= value with spaces ,key2=another value", "key1=value with spaces,key2=another value")]
     [InlineData("=value1", "=value1")]
     [InlineData("key1=", "key1=")]
-    [InlineData("key1=value1%2Ckey2=value2", "key1=value1,key2=value2")]
-    [InlineData("key1=value1%2Ckey2=value2%2Ckey3=value3", "key1=value1,key2=value2,key3=value3")]
+    [InlineData("key%31=value%31", "key1=value1")] // Keys are decoded too, as they always were (W3C Baggage only percent-encodes values)
     [InlineData("Authorization=Basic Zm9vOmJhcg==", "Authorization=Basic Zm9vOmJhcg==")]
     public void GetHeaders_ValidAndUrlEncodedHeaders_ReturnsCorrectHeaders(string inputOptionHeaders, string expectedNormalizedOptional)
         => VerifyHeaders(inputOptionHeaders, expectedNormalizedOptional);
+
+    [Theory]
+    [InlineData("key1=value1%2Ckey2=value2", "key1", "value1,key2=value2", 1)]
+    [InlineData("key1=a%2Cb%2Cc,key2=value2", "key1", "a,b,c", 2)]
+    [InlineData("Authorization=Basic%20abc%2Cdef", "Authorization", "Basic abc,def", 1)]
+    [InlineData("key1=a%3Db", "key1", "a=b", 1)]
+    public void GetHeaders_PercentEncodedSeparatorsInValue_AreDataAndNotSeparators(
+        string inputOptionHeaders,
+        string key,
+        string expectedValue,
+        int expectedHeaderCount)
+    {
+        var options = new OtlpExporterOptions { Headers = inputOptionHeaders };
+
+        var headers = options.GetHeaders<Dictionary<string, string>>((d, k, v) => d.Add(k, v));
+
+        Assert.Equal(expectedValue, headers[key]);
+        Assert.Equal(options.StandardHeaders.Length + expectedHeaderCount, headers.Count);
+    }
+
+    [Theory]
+    [InlineData("key1=%20value1%20", "key1", " value1 ")]
+    [InlineData("key1 = %20value1%20 ,key2=value2", "key1", " value1 ")]
+    [InlineData("key1=%09tabbed", "key1", "\ttabbed")]
+    public void GetHeaders_PercentEncodedWhitespaceInValue_IsPreserved(string inputOptionHeaders, string key, string expectedValue)
+    {
+        var options = new OtlpExporterOptions { Headers = inputOptionHeaders };
+
+        var headers = options.GetHeaders<Dictionary<string, string>>((d, k, v) => d.Add(k, v));
+
+        Assert.Equal(expectedValue, headers[key]);
+    }
 
     [Theory]
 #pragma warning disable CS0618 // Suppressing gRPC obsolete warning
@@ -257,8 +288,60 @@ public class OtlpExporterOptionsExtensionsTests
             TestContext.Current.CancellationToken);
 
         Assert.False(response.Success);
-        Assert.Equal(HttpStatusCode.TemporaryRedirect, Assert.IsType<ExportClientHttpResponse>(response).StatusCode);
+
+        // A response without a status code means that no response was received at all,
+        // so include the reason the request failed instead of only that it did.
+        var httpResponse = Assert.IsType<ExportClientHttpResponse>(response);
+
+        Assert.True(
+            httpResponse.StatusCode == HttpStatusCode.TemporaryRedirect,
+            $"Expected {HttpStatusCode.TemporaryRedirect} but the status code was {httpResponse.StatusCode?.ToString() ?? "(none)"}: {httpResponse.Exception}");
+
         Assert.Equal(["/v1/traces"], requestedPaths);
+    }
+
+    [Fact]
+    public void DefaultHttpClientFactory_CreatesHttpClientThatDoesNotUseCookies()
+    {
+        var cookieHeaders = new ConcurrentQueue<string?>();
+
+        using var server = TestHttpServer.RunServer(
+            context =>
+            {
+                cookieHeaders.Enqueue(context.Request.Headers["Cookie"]);
+                context.Request.InputStream.CopyTo(Stream.Null);
+
+                // Every response tries to set a cookie. If the client stores
+                // it, the next request would carry a Cookie header.
+                context.Response.Headers["Set-Cookie"] = "session=abc123";
+                context.Response.OutputStream.Close();
+            },
+            out var host,
+            out var port);
+
+        var options = new OtlpExporterOptions
+        {
+            Endpoint = new Uri($"http://{host}:{port}/v1/traces"),
+            Protocol = OtlpExportProtocol.HttpProtobuf,
+        };
+
+        using var httpClient = options.DefaultHttpClientFactory();
+
+        var exportClient = new OtlpHttpExportClient(options, httpClient, string.Empty);
+
+        for (var i = 0; i < 3; i++)
+        {
+            var response = exportClient.SendExportRequest(
+                "hello world"u8.ToArray(),
+                11,
+                DateTime.UtcNow.AddMinutes(1),
+                TestContext.Current.CancellationToken);
+
+            Assert.True(response.Success);
+        }
+
+        Assert.Equal(3, cookieHeaders.Count);
+        Assert.All(cookieHeaders, cookie => Assert.Null(cookie));
     }
 
     [Theory]
@@ -322,6 +405,80 @@ public class OtlpExporterOptionsExtensionsTests
         var exception = Assert.Throws<NotSupportedException>(() => new ExperimentalOptions(configuration));
         Assert.Contains(ExperimentalOptions.OtlpDiskRetryDirectoryPathEnvVar, exception.Message, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("true", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("false", false)]
+    [InlineData("False", false)]
+    [InlineData("invalid", true)]
+    public void ExperimentalOptions_DiskRetryCheckPermissions_IsReadFromConfiguration(string? value, bool expected)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+            new Dictionary<string, string?>
+            {
+                [ExperimentalOptions.OtlpRetryEnvVar] = "disk",
+                [ExperimentalOptions.OtlpDiskRetryDirectoryPathEnvVar] = Path.GetTempPath(),
+                [ExperimentalOptions.OtlpDiskRetryCheckPermissionsEnvVar] = value,
+            })
+            .Build();
+
+        var options = new ExperimentalOptions(configuration);
+
+        Assert.Equal(expected, options.DiskRetryCheckPermissions);
+    }
+
+#if NET
+    [Theory]
+    [InlineData(null)]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void GetTransmissionHandler_DiskRetryWithDirectoryWritableByOtherUsers_ChecksPermissionsUnlessDisabled(string? checkPermissions)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Unix file modes do not apply on Windows.");
+            return;
+        }
+
+        const UnixFileMode WritableByAll =
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
+        using var root = new TemporaryDirectory();
+
+        // For example, a Kubernetes emptyDir volume
+        var retryRootPath = Path.Combine(root.Path, "retry");
+        Directory.CreateDirectory(retryRootPath);
+        File.SetUnixFileMode(retryRootPath, WritableByAll);
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+            new Dictionary<string, string?>
+            {
+                [ExperimentalOptions.OtlpRetryEnvVar] = "disk",
+                [ExperimentalOptions.OtlpDiskRetryDirectoryPathEnvVar] = retryRootPath,
+                [ExperimentalOptions.OtlpDiskRetryCheckPermissionsEnvVar] = checkPermissions,
+            })
+            .Build();
+
+        var exporterOptions = new OtlpExporterOptions();
+        var experimentalOptions = new ExperimentalOptions(configuration);
+
+        if (checkPermissions == "false")
+        {
+            using var transmissionHandler = exporterOptions.GetExportTransmissionHandler(experimentalOptions, OtlpSignalType.Traces);
+            Assert.StartsWith(retryRootPath, GetStorageDirectoryPath(transmissionHandler), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Throws<UnauthorizedAccessException>(() => exporterOptions.GetExportTransmissionHandler(experimentalOptions, OtlpSignalType.Traces));
+        }
+    }
+#endif
 
     [Theory]
     [InlineData("Traces", "traces")]

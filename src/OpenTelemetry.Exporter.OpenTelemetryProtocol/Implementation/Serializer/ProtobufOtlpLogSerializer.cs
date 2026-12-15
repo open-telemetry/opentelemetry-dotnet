@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using OpenTelemetry.Internal;
 using OpenTelemetry.Logs;
 using OpenTelemetry.Trace;
@@ -19,6 +20,13 @@ internal static class ProtobufOtlpLogSerializer
     [ThreadStatic]
     private static Dictionary<InstrumentationScope, List<LogRecord>>? scopeLogsList;
 
+    // Maps each distinct Logger instance seen in the batch to its scope's list.
+    // Logger instances are long-lived (one per ILogger category), so a reference
+    // lookup here resolves almost every record without hashing the three scope
+    // strings in InstrumentationScope.
+    [ThreadStatic]
+    private static Dictionary<Logger, List<LogRecord>>? loggerLogsList;
+
     [ThreadStatic]
     private static SerializationState? threadSerializationState;
 
@@ -29,10 +37,13 @@ internal static class ProtobufOtlpLogSerializer
         ExperimentalOptions experimentalOptions,
         Resources.Resource? resource,
         in Batch<LogRecord> logRecordBatch,
+        out int dirtyLength,
         int maxBufferSize = ProtobufSerializer.MaxBufferSize)
     {
+        dirtyLength = 0;
         logsListPool ??= [];
         scopeLogsList ??= [];
+        loggerLogsList ??= new(LoggerReferenceEqualityComparer.Instance);
 
         // Note: The grouped batch is held in thread-static state, so it has to be
         // released even when serialization fails. TryWriteResourceLogs rethrows
@@ -44,11 +55,16 @@ internal static class ProtobufOtlpLogSerializer
             foreach (var logRecord in logRecordBatch)
             {
                 var logger = logRecord.Logger;
-                var scope = new InstrumentationScope(logger.Name, logger.Version, logger.SchemaUrl);
-                if (!scopeLogsList.TryGetValue(scope, out var logRecords))
+                if (!loggerLogsList.TryGetValue(logger, out var logRecords))
                 {
-                    logRecords = logsListPool.Count > 0 ? logsListPool.Pop() : [];
-                    scopeLogsList[scope] = logRecords;
+                    var scope = new InstrumentationScope(logger.Name, logger.Version, logger.SchemaUrl);
+                    if (!scopeLogsList.TryGetValue(scope, out logRecords))
+                    {
+                        logRecords = logsListPool.Count > 0 ? logsListPool.Pop() : [];
+                        scopeLogsList[scope] = logRecords;
+                    }
+
+                    loggerLogsList[logger] = logRecords;
                 }
 
                 if (logRecord.Source == LogRecord.LogRecordSource.FromSharedPool)
@@ -70,6 +86,7 @@ internal static class ProtobufOtlpLogSerializer
                 experimentalOptions,
                 resource,
                 scopeLogsList,
+                ref dirtyLength,
                 maxBufferSize);
         }
         finally
@@ -91,6 +108,7 @@ internal static class ProtobufOtlpLogSerializer
         ExperimentalOptions experimentalOptions,
         Resources.Resource? resource,
         Dictionary<InstrumentationScope, List<LogRecord>> scopeLogs,
+        ref int dirtyLength,
         int maxBufferSize = ProtobufSerializer.MaxBufferSize)
     {
         while (true)
@@ -103,7 +121,7 @@ internal static class ProtobufOtlpLogSerializer
                 var logsDataLengthPosition = writePosition;
                 writePosition += ReserveSizeForLength;
 
-                writePosition = WriteResourceLogs(buffer, writePosition, sdkLimitOptions, experimentalOptions, resource, scopeLogs);
+                writePosition = WriteResourceLogs(buffer, writePosition, sdkLimitOptions, experimentalOptions, resource, scopeLogs, ref dirtyLength);
 
                 ProtobufSerializer.WriteReservedLength(buffer, logsDataLengthPosition, writePosition - (logsDataLengthPosition + ReserveSizeForLength));
 
@@ -114,6 +132,7 @@ internal static class ProtobufOtlpLogSerializer
             {
                 // Reset write position and attempt to increase the buffer size
                 writePosition = entryWritePosition;
+                dirtyLength = 0;
 
                 if (!ProtobufSerializer.IncreaseBufferSize(ref buffer, OtlpSignalType.Logs, maxBufferSize))
                 {
@@ -129,6 +148,8 @@ internal static class ProtobufOtlpLogSerializer
 
     internal static void ReturnLogRecordListToPool()
     {
+        loggerLogsList?.Clear();
+
         if (scopeLogsList is { Count: > 0 })
         {
             foreach (var entry in scopeLogsList)
@@ -153,10 +174,10 @@ internal static class ProtobufOtlpLogSerializer
         }
     }
 
-    internal static int WriteResourceLogs(byte[] buffer, int writePosition, SdkLimitOptions sdkLimitOptions, ExperimentalOptions experimentalOptions, Resources.Resource? resource, Dictionary<InstrumentationScope, List<LogRecord>> scopeLogs)
+    internal static int WriteResourceLogs(byte[] buffer, int writePosition, SdkLimitOptions sdkLimitOptions, ExperimentalOptions experimentalOptions, Resources.Resource? resource, Dictionary<InstrumentationScope, List<LogRecord>> scopeLogs, ref int dirtyLength)
     {
         writePosition = ProtobufOtlpResourceSerializer.WriteResource(buffer, writePosition, resource);
-        writePosition = WriteScopeLogs(buffer, writePosition, sdkLimitOptions, experimentalOptions, scopeLogs);
+        writePosition = WriteScopeLogs(buffer, writePosition, sdkLimitOptions, experimentalOptions, scopeLogs, ref dirtyLength);
 
         if (resource?.SchemaUrl is { Length: > 0 } schemaUrl)
         {
@@ -166,7 +187,7 @@ internal static class ProtobufOtlpLogSerializer
         return writePosition;
     }
 
-    internal static int WriteScopeLogs(byte[] buffer, int writePosition, SdkLimitOptions sdkLimitOptions, ExperimentalOptions experimentalOptions, Dictionary<InstrumentationScope, List<LogRecord>> scopeLogs)
+    internal static int WriteScopeLogs(byte[] buffer, int writePosition, SdkLimitOptions sdkLimitOptions, ExperimentalOptions experimentalOptions, Dictionary<InstrumentationScope, List<LogRecord>> scopeLogs, ref int dirtyLength)
     {
         if (scopeLogs != null)
         {
@@ -176,7 +197,7 @@ internal static class ProtobufOtlpLogSerializer
                 var resourceLogsScopeLogsLengthPosition = writePosition;
                 writePosition += ReserveSizeForLength;
 
-                writePosition = WriteScopeLog(buffer, writePosition, sdkLimitOptions, experimentalOptions, entry.Key, entry.Value);
+                writePosition = WriteScopeLog(buffer, writePosition, sdkLimitOptions, experimentalOptions, entry.Key, entry.Value, ref dirtyLength);
                 ProtobufSerializer.WriteReservedLength(buffer, resourceLogsScopeLogsLengthPosition, writePosition - (resourceLogsScopeLogsLengthPosition + ReserveSizeForLength));
             }
         }
@@ -184,7 +205,7 @@ internal static class ProtobufOtlpLogSerializer
         return writePosition;
     }
 
-    internal static int WriteScopeLog(byte[] buffer, int writePosition, SdkLimitOptions sdkLimitOptions, ExperimentalOptions experimentalOptions, in InstrumentationScope scope, List<LogRecord> logRecords)
+    internal static int WriteScopeLog(byte[] buffer, int writePosition, SdkLimitOptions sdkLimitOptions, ExperimentalOptions experimentalOptions, in InstrumentationScope scope, List<LogRecord> logRecords, ref int dirtyLength)
     {
         writePosition = ProtobufSerializer.WriteTag(buffer, writePosition, ProtobufOtlpLogFieldNumberConstants.ScopeLogs_Scope, ProtobufWireType.LEN);
 
@@ -202,7 +223,7 @@ internal static class ProtobufOtlpLogSerializer
 
         for (var i = 0; i < logRecords.Count; i++)
         {
-            writePosition = WriteLogRecord(buffer, writePosition, sdkLimitOptions, experimentalOptions, logRecords[i]);
+            writePosition = WriteLogRecord(buffer, writePosition, sdkLimitOptions, experimentalOptions, logRecords[i], ref dirtyLength);
         }
 
         if (scope.SchemaUrl is { Length: > 0 })
@@ -213,7 +234,7 @@ internal static class ProtobufOtlpLogSerializer
         return writePosition;
     }
 
-    internal static int WriteLogRecord(byte[] buffer, int writePosition, SdkLimitOptions sdkLimitOptions, ExperimentalOptions experimentalOptions, LogRecord logRecord)
+    internal static int WriteLogRecord(byte[] buffer, int writePosition, SdkLimitOptions sdkLimitOptions, ExperimentalOptions experimentalOptions, LogRecord logRecord, ref int dirtyLength)
     {
         var state = threadSerializationState ??= new();
 
@@ -223,6 +244,7 @@ internal static class ProtobufOtlpLogSerializer
         {
             Buffer = buffer,
             WritePosition = writePosition,
+            DirtyLength = dirtyLength,
             TagCount = 0,
             DroppedTagCount = 0,
         };
@@ -264,8 +286,8 @@ internal static class ProtobufOtlpLogSerializer
         if (logRecord.Exception != null)
         {
             AddLogAttribute(state, SemanticConventions.AttributeExceptionType, logRecord.Exception.GetType().Name);
-            AddLogAttribute(state, SemanticConventions.AttributeExceptionMessage, logRecord.Exception.Message);
-            AddLogAttribute(state, SemanticConventions.AttributeExceptionStacktrace, logRecord.Exception.ToInvariantString());
+            AddExceptionTextAttribute(state, SemanticConventions.AttributeExceptionMessage, logRecord.Exception, static exception => exception.Message);
+            AddExceptionTextAttribute(state, SemanticConventions.AttributeExceptionStacktrace, logRecord.Exception, static exception => exception.ToInvariantString());
         }
 
         var bodyPopulatedFromFormattedMessage = false;
@@ -281,10 +303,8 @@ internal static class ProtobufOtlpLogSerializer
         var attributes = logRecord.Attributes;
         if (attributes != null)
         {
-            for (var i = 0; i < attributes.Count; i++)
+            for (var i = 0; TryGetAttribute(attributes, i, state, out var attribute); i++)
             {
-                var attribute = attributes[i];
-
                 // Special casing {OriginalFormat}
                 // See https://github.com/open-telemetry/opentelemetry-dotnet/pull/3182
                 // for explanation.
@@ -306,7 +326,7 @@ internal static class ProtobufOtlpLogSerializer
                 }
             }
 
-            // Supports setting Body directly on LogRecord for the Logs Bridge API.
+            // Supports setting Body directly on LogRecord for the Logs API.
             if (!isLogRecordBodySet && logRecord.Body != null)
             {
                 // If {OriginalFormat} is not present in the attributes,
@@ -343,40 +363,132 @@ internal static class ProtobufOtlpLogSerializer
 
         ProtobufSerializer.WriteReservedLength(otlpTagWriterState.Buffer, logRecordLengthPosition, otlpTagWriterState.WritePosition - (logRecordLengthPosition + ReserveSizeForLength));
 
+        dirtyLength = otlpTagWriterState.DirtyLength;
         return otlpTagWriterState.WritePosition;
 
         static void ProcessScope(LogRecordScope scope, SerializationState state)
         {
-            foreach (var scopeItem in scope)
+            // Only an exception thrown while reading the scope is handled here.
+            // One thrown while writing is let through so that a full buffer
+            // is still detected and resized by the caller.
+            var isReadingScope = true;
+
+            try
             {
-                if (string.IsNullOrEmpty(scopeItem.Key) || string.Equals(scopeItem.Key, "{OriginalFormat}", StringComparison.Ordinal))
+                foreach (var scopeItem in scope)
                 {
-                    // Ignore if the scope key is empty.
-                    // Ignore if the scope key is {OriginalFormat}
-                    // Attributes should not contain duplicates,
-                    // and it is expensive to de-dup, so this
-                    // exporter is going to pass the scope items as is.
-                    // {OriginalFormat} is going to be the key
-                    // if one uses formatted string for scopes
-                    // and if there are nested scopes, this is
-                    // guaranteed to create duplicate keys.
-                    // Similar for empty keys, which is what the
-                    // key is going to be if user simply
-                    // passes a string as scope.
-                    // To summarize this exporter only allows
-                    // IReadOnlyList<KeyValuePair<string, object?>>
-                    // or IEnumerable<KeyValuePair<string, object?>>.
-                    // and expect users to provide unique keys.
-                    // Note: It is possible that we allow users
-                    // to override this exporter feature. So not blocking
-                    // empty/{OriginalFormat} in the SDK itself.
-                }
-                else
-                {
-                    AddLogAttribute(state, scopeItem);
+                    if (string.IsNullOrEmpty(scopeItem.Key) || string.Equals(scopeItem.Key, "{OriginalFormat}", StringComparison.Ordinal))
+                    {
+                        // Ignore if the scope key is empty.
+                        // Ignore if the scope key is {OriginalFormat}
+                        // Attributes should not contain duplicates,
+                        // and it is expensive to de-dup, so this
+                        // exporter is going to pass the scope items as is.
+                        // {OriginalFormat} is going to be the key
+                        // if one uses formatted string for scopes
+                        // and if there are nested scopes, this is
+                        // guaranteed to create duplicate keys.
+                        // Similar for empty keys, which is what the
+                        // key is going to be if user simply
+                        // passes a string as scope.
+                        // To summarize this exporter only allows
+                        // IReadOnlyList<KeyValuePair<string, object?>>
+                        // or IEnumerable<KeyValuePair<string, object?>>.
+                        // and expect users to provide unique keys.
+                        // Note: It is possible that we allow users
+                        // to override this exporter feature. So not blocking
+                        // empty/{OriginalFormat} in the SDK itself.
+                    }
+                    else
+                    {
+                        isReadingScope = false;
+                        AddLogAttribute(state, scopeItem);
+                        isReadingScope = true;
+                    }
                 }
             }
+            catch (Exception ex) when (isReadingScope && ex is not OutOfMemoryException)
+            {
+                // A scope whose items cannot be read (e.g. a message template with
+                // more placeholders than arguments) costs the rest of that scope,
+                // not the log record or the batch.
+                state.TagWriterState.DroppedTagCount++;
+                OpenTelemetryProtocolExporterEventSource.Log.LogRecordDataReadFailed("scopes", ex);
+            }
         }
+    }
+
+    private static void AddExceptionTextAttribute(SerializationState state, string key, Exception exception, Func<Exception, string> getText)
+    {
+        string text;
+        try
+        {
+            text = getText(exception);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Exception.Message and Exception.ToString() are virtual and may
+            // format values held by the exception on demand (e.g.
+            // ArgumentOutOfRangeException.ActualValue), so they can throw. As
+            // for any other attribute whose value cannot be converted to a
+            // string, only the attribute is dropped. The text is obtained
+            // before anything is written so that an exception thrown here is
+            // not mistaken for the buffer being full.
+            state.TagWriterState.DroppedTagCount++;
+            OpenTelemetryProtocolExporterEventSource.Log.LogRecordDataReadFailed(key, ex);
+            return;
+        }
+
+        AddLogAttribute(state, key, text);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryGetAttribute(IReadOnlyList<KeyValuePair<string, object?>> attributes, int index, SerializationState state, out KeyValuePair<string, object?> attribute)
+    {
+        // Attributes buffered by the SDK are held in a List, which cannot throw
+        // when read, so only other implementations pay for the guarded read.
+        // The exact type is required as a derived type may implement the
+        // interface differently to the List it derives from.
+        if (attributes.GetType() == typeof(List<KeyValuePair<string, object?>>))
+        {
+            var list = (List<KeyValuePair<string, object?>>)attributes;
+
+            if ((uint)index < (uint)list.Count)
+            {
+                attribute = list[index];
+                return true;
+            }
+
+            attribute = default;
+            return false;
+        }
+
+        return TryGetAttributeGuarded(attributes, index, state, out attribute);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryGetAttributeGuarded(IReadOnlyList<KeyValuePair<string, object?>> attributes, int index, SerializationState state, out KeyValuePair<string, object?> attribute)
+    {
+        // Reading is separated from writing so that an exception thrown by
+        // reading the attributes is not mistaken for the buffer being full.
+        try
+        {
+            if (index < attributes.Count)
+            {
+                attribute = attributes[index];
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // The attributes from this one onwards are left out. The number which
+            // could not be read is unknown, so only the failure itself is counted.
+            state.TagWriterState.DroppedTagCount++;
+            OpenTelemetryProtocolExporterEventSource.Log.LogRecordDataReadFailed("attributes", ex);
+        }
+
+        attribute = default;
+        return false;
     }
 
     private static int WriteLogRecordBody(byte[] buffer, int writePosition, string value) =>
@@ -463,5 +575,20 @@ internal static class ProtobufOtlpLogSerializer
         public int? AttributeValueLengthLimit;
         public int AttributeCountLimit;
         public ProtobufOtlpTagWriter.OtlpTagWriterState TagWriterState;
+    }
+
+    private sealed class LoggerReferenceEqualityComparer : IEqualityComparer<Logger>
+    {
+        public static readonly LoggerReferenceEqualityComparer Instance = new();
+
+        private LoggerReferenceEqualityComparer()
+        {
+        }
+
+        public bool Equals(Logger? x, Logger? y)
+            => ReferenceEquals(x, y);
+
+        public int GetHashCode(Logger obj)
+            => RuntimeHelpers.GetHashCode(obj);
     }
 }

@@ -1,9 +1,11 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-#if NET
 using System.Net;
+#if NETFRAMEWORK
+using System.Net.Http;
 #endif
+using System.Net.Http.Headers;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient.Grpc;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Transmission;
 
@@ -11,9 +13,9 @@ namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClie
 
 public class OtlpRetryTests
 {
-    public static TheoryData<GrpcRetryTestCase> GrpcRetryTestData => GrpcRetryTestCase.GetGrpcTestCases();
+    public static TheoryData<string> GrpcRetryTestData => GrpcRetryTestCase.GetGrpcTestCases();
 
-    public static TheoryData<HttpRetryTestCase> HttpRetryTestData => HttpRetryTestCase.GetHttpTestCases();
+    public static TheoryData<string> HttpRetryTestData => HttpRetryTestCase.GetHttpTestCases();
 
 #if NET
     [Theory]
@@ -68,16 +70,9 @@ public class OtlpRetryTests
 
     [Theory]
     [MemberData(nameof(GrpcRetryTestData))]
-    public void TryGetGrpcRetryResultTest(GrpcRetryTestCase testCase)
+    public void TryGetGrpcRetryResultTest(string testCaseName)
     {
-#if NET
-        Assert.NotNull(testCase);
-#else
-        if (testCase == null)
-        {
-            throw new ArgumentNullException(nameof(testCase));
-        }
-#endif
+        var testCase = GrpcRetryTestCase.GetTestCase(testCaseName);
         var attempts = 0;
         var nextRetryDelayMilliseconds = OtlpRetry.InitialBackoffMilliseconds;
 
@@ -118,16 +113,9 @@ public class OtlpRetryTests
 
     [Theory]
     [MemberData(nameof(HttpRetryTestData))]
-    public void TryGetHttpRetryResultTest(HttpRetryTestCase testCase)
+    public void TryGetHttpRetryResultTest(string testCaseName)
     {
-#if NET
-        Assert.NotNull(testCase);
-#else
-        if (testCase == null)
-        {
-            throw new ArgumentNullException(nameof(testCase));
-        }
-#endif
+        var testCase = HttpRetryTestCase.GetTestCase(testCaseName);
         var attempts = 0;
         var nextRetryDelayMilliseconds = OtlpRetry.InitialBackoffMilliseconds;
 
@@ -173,7 +161,7 @@ public class OtlpRetryTests
         const double TimeoutMilliseconds = 250;
 
         var exportClient = new AlwaysThrottledExportClient(
-            GrpcRetryTestCase.GetThrottleDelayString(new Google.Protobuf.WellKnownTypes.Duration()));
+            GrpcRetryTestCase.GetThrottleDelayString(new Google.Protobuf.WellKnownTypes.Duration(), StatusCode.ResourceExhausted));
 
         using var handler = new OtlpExporterRetryTransmissionHandler(exportClient, TimeoutMilliseconds);
 
@@ -196,6 +184,86 @@ public class OtlpRetryTests
 
         Assert.Null(Record.Exception(
             () => OtlpRetry.TryGetGrpcRetryResult(response, retryDelayMilliseconds: 0, out _)));
+    }
+
+    [Fact]
+    public void LargeGrpcThrottleDelayExceedingIntMaxMillisecondsClampsToMaxBackoff()
+    {
+        var throttleDelay = TimeSpan.FromDays(30);
+        var response = new ExportClientGrpcResponse(
+            success: false,
+            deadlineUtc: DateTime.UtcNow.AddDays(60),
+            exception: null,
+            status: new Status(StatusCode.ResourceExhausted, "Throttled"),
+            grpcStatusDetailsHeader: GrpcRetryTestCase.GetThrottleDelayString(
+                Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(throttleDelay),
+                StatusCode.ResourceExhausted));
+
+        var hasRetryResult = OtlpRetry.TryGetGrpcRetryResult(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult);
+        Assert.True(
+            hasRetryResult,
+            $"Expected a retry result for status '{response.Status?.StatusCode}' with a 30-day retry-after header, but none was produced.");
+        Assert.True(
+            retryResult.Throttled,
+            $"Expected the 30-day retry-after header to be reported as throttled, but RetryDelay was '{retryResult.RetryDelay}' and NextRetryDelayMilliseconds was {retryResult.NextRetryDelayMilliseconds}.");
+        Assert.Equal(throttleDelay, retryResult.RetryDelay);
+        Assert.Equal(5000, retryResult.NextRetryDelayMilliseconds);
+    }
+
+    [Fact]
+    public void LargeHttpThrottleDelayExceedingIntMaxMillisecondsClampsToMaxBackoff()
+    {
+        var throttleDelay = TimeSpan.FromDays(30);
+        using var httpResponse = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        httpResponse.Headers.RetryAfter = new RetryConditionHeaderValue(throttleDelay);
+
+        var response = new ExportClientHttpResponse(
+            success: false,
+            deadlineUtc: DateTime.UtcNow.AddDays(60),
+            response: httpResponse,
+            exception: null);
+
+        var hasRetryResult = OtlpRetry.TryGetHttpRetryResult(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult);
+        Assert.True(
+            hasRetryResult,
+            $"Expected a retry result for status '{HttpStatusCode.ServiceUnavailable}' with a 30-day Retry-After header, but none was produced.");
+        Assert.True(
+            retryResult.Throttled,
+            $"Expected the 30-day Retry-After header to be reported as throttled, but RetryDelay was '{retryResult.RetryDelay}' and NextRetryDelayMilliseconds was {retryResult.NextRetryDelayMilliseconds}.");
+        Assert.Equal(throttleDelay, retryResult.RetryDelay);
+        Assert.Equal(5000, retryResult.NextRetryDelayMilliseconds);
+    }
+
+    [Fact]
+    public async Task ConcurrentRetryDelayCalculationProducesValidJitter()
+    {
+        var response = new ExportClientGrpcResponse(
+            success: false,
+            deadlineUtc: DateTime.UtcNow.AddHours(1),
+            exception: null,
+            status: new Status(StatusCode.Unavailable, "Unavailable"),
+            grpcStatusDetailsHeader: null);
+
+        var tasks = new Task[8];
+        for (var i = 0; i < tasks.Length; i++)
+        {
+            tasks[i] = Task.Run(
+                () =>
+                {
+                    for (var j = 0; j < 200; j++)
+                    {
+                        Assert.True(
+                            OtlpRetry.TryGetGrpcRetryResult(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult),
+                            $"Expected a retry result for status Unavailable (iteration {j}).");
+                        Assert.False(retryResult.Throttled);
+                        Assert.InRange(retryResult.RetryDelay, TimeSpan.Zero, TimeSpan.FromMilliseconds(OtlpRetry.InitialBackoffMilliseconds - 1));
+                        Assert.Equal(1500, retryResult.NextRetryDelayMilliseconds);
+                    }
+                },
+                TestContext.Current.CancellationToken);
+        }
+
+        await Task.WhenAll(tasks);
     }
 
     private sealed class AlwaysThrottledExportClient(string grpcStatusDetailsHeader) : IExportClient

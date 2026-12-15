@@ -3,11 +3,8 @@
 
 #if NET
 using System.Buffers.Text;
-#if NET9_0_OR_GREATER
 using System.Collections.Frozen;
-#else
 using System.Collections.Immutable;
-#endif
 #endif
 using System.Buffers;
 using System.Collections;
@@ -57,7 +54,11 @@ internal abstract class TextFormatSerializer
 
     protected const int MaxExemplarLabelSetCharacters = 128;
 
-    protected static readonly string[] ReservedHistogramLabelNames = ["le"];
+    // The name of a metric is the value of its "__name__" label, so a tag which is written with that name would give
+    // a sample a second name, which is not valid. Such a tag is not written, like one named "le" for a histogram.
+    protected static readonly string[] ReservedLabelNames = ["__name__"];
+
+    protected static readonly string[] ReservedHistogramLabelNames = [.. ReservedLabelNames, "le"];
 
     // A double never requires more than 17 significant digits to round-trip, so the longest
     // rendering the runtime can produce is a sign, 17 digits, a decimal point and an exponent
@@ -68,12 +69,7 @@ internal abstract class TextFormatSerializer
 #if NET
     private static readonly SearchValues<char> UnicodeVerbatimChars = SearchValues.Create(BuildAsciiVerbatimChars(escapeQuotationMarks: false));
     private static readonly SearchValues<char> LabelValueVerbatimChars = SearchValues.Create(BuildAsciiVerbatimChars(escapeQuotationMarks: true));
-#endif
-
-#if NET9_0_OR_GREATER
     private static readonly FrozenSet<string> ReservedScopeLabelNames = FrozenSet.Create(["otel_scope_name", "otel_scope_schema_url", "otel_scope_version"]);
-#elif NET
-    private static readonly ImmutableHashSet<string> ReservedScopeLabelNames = ["otel_scope_name", "otel_scope_schema_url", "otel_scope_version"];
 #else
     private static readonly HashSet<string> ReservedScopeLabelNames = ["otel_scope_name", "otel_scope_schema_url", "otel_scope_version"];
     private static readonly long UnixEpochTicks = new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero).Ticks;
@@ -93,6 +89,11 @@ internal abstract class TextFormatSerializer
 #endif
 
     private static readonly string[] ReservedExemplarLabelNames = ["trace_id", "span_id"];
+
+    private static readonly string[] HistogramSampleSuffixes = ["_bucket", "_sum", "_count"];
+
+    [ThreadStatic]
+    private static bool replacementCharacterWritten;
 
     private string[]? reservedExemplarOutputKeys;
 
@@ -175,6 +176,9 @@ internal abstract class TextFormatSerializer
         string? helpOverride,
         in TextFormatSerializerOptions options = default)
     {
+        var metricStart = cursor;
+        var seriesMark = options.Series is { } series ? series.Mark() : default;
+
         if (writeType)
         {
             cursor = this.WriteTypeMetadata(buffer, cursor, prometheusMetric);
@@ -194,8 +198,26 @@ internal abstract class TextFormatSerializer
         {
             var isLongValue = ((int)metric.MetricType & 0b_0000_1111) == 0x0a; // I8
 
+            var mergedPoints = options.MergePoints ? this.MergeSums(buffer, cursor, metric, prometheusMetric, options, isLongValue) : null;
+            var pointIndex = 0;
+
             foreach (ref readonly var metricPoint in metric.GetMetricPoints())
             {
+                MergedPoint? mergedPoint = null;
+
+                if (mergedPoints is not null)
+                {
+                    // The points of a series are written together, by the first of them.
+                    mergedPoint = mergedPoints[pointIndex++];
+
+                    if (mergedPoint.Written)
+                    {
+                        continue;
+                    }
+
+                    mergedPoint.Written = true;
+                }
+
                 var seriesStart = cursor;
 
                 cursor = this.WriteSeriesAndTags(
@@ -206,22 +228,61 @@ internal abstract class TextFormatSerializer
                     metricPoint.Tags,
                     options,
                     suffix: null,
-                    reservedOutputKeys: null);
+                    reservedOutputKeys: ReservedLabelNames);
 
                 var seriesEnd = cursor;
+
+                // A series which has already been written is not written again, as the response would not be valid.
+                if (options.Series is { } registry &&
+                    !(mergedPoint is null ? registry.TryAdd(buffer, seriesStart, seriesEnd - seriesStart) : registry.TryAdd(mergedPoint.Identity)))
+                {
+                    if (mergedPoint is null && metric.MetricType.IsSum())
+                    {
+                        // The values of the points are added up, as the scraper sees them as one series, so the metric is written again.
+                        registry.Rollback(seriesMark);
+
+                        return this.WriteMetric(
+                            buffer,
+                            metricStart,
+                            metric,
+                            prometheusMetric,
+                            writeType,
+                            writeUnit,
+                            writeHelp,
+                            unitOverride,
+                            helpOverride,
+                            options.WithMergedPoints());
+                    }
+
+                    registry.RecordDropped(metric.Name);
+                    cursor = seriesStart;
+                    continue;
+                }
 
                 buffer[cursor++] = unchecked((byte)' ');
 
                 if (isLongValue)
                 {
-                    cursor = metric.MetricType.IsSum()
-                        ? WriteLong(buffer, cursor, metricPoint.GetSumLong())
-                        : WriteLong(buffer, cursor, metricPoint.GetGaugeLastValueLong());
+                    if (mergedPoint is null)
+                    {
+                        cursor = metric.MetricType.IsSum()
+                            ? WriteLong(buffer, cursor, metricPoint.GetSumLong())
+                            : WriteLong(buffer, cursor, metricPoint.GetGaugeLastValueLong());
+                    }
+                    else if (mergedPoint.SumInteger >= long.MinValue && mergedPoint.SumInteger <= long.MaxValue)
+                    {
+                        cursor = WriteLong(buffer, cursor, (long)mergedPoint.SumInteger);
+                    }
+                    else
+                    {
+                        // The total is more than a long can be, which is not more than a sample can be.
+                        cursor = WriteDouble(buffer, cursor, (double)mergedPoint.SumInteger);
+                    }
                 }
                 else
                 {
                     cursor = metric.MetricType.IsSum()
-                        ? WriteDouble(buffer, cursor, metricPoint.GetSumDouble())
+                        ? WriteDouble(buffer, cursor, mergedPoint?.SumDouble ?? metricPoint.GetSumDouble())
                         : WriteDouble(buffer, cursor, metricPoint.GetGaugeLastValueDouble());
                 }
 
@@ -241,8 +302,26 @@ internal abstract class TextFormatSerializer
         }
         else
         {
+            var mergedPoints = options.MergePoints ? this.MergeHistograms(buffer, cursor, metric, options) : null;
+            var pointIndex = 0;
+
             foreach (ref readonly var metricPoint in metric.GetMetricPoints())
             {
+                MergedPoint? mergedPoint = null;
+
+                if (mergedPoints is not null)
+                {
+                    // The points of a series are written together, by the first of them.
+                    mergedPoint = mergedPoints[pointIndex++];
+
+                    if (mergedPoint.Written)
+                    {
+                        continue;
+                    }
+
+                    mergedPoint.Written = true;
+                }
+
                 var tags = metricPoint.Tags;
 
                 var serializedTagsBuffer = this.SerializeTagsToPooledBuffer(
@@ -255,15 +334,44 @@ internal abstract class TextFormatSerializer
                 try
                 {
                     var serializedTags = new ReadOnlySpan<byte>(serializedTagsBuffer, 0, serializedTagsLength);
+
+                    // The labels identify the series of the point, which is that of all of its buckets, sum and count.
+                    if (options.Series is { } histogramRegistry &&
+                        !(mergedPoint is null ? histogramRegistry.TryAdd(serializedTagsBuffer, 0, serializedTagsLength) : histogramRegistry.TryAdd(mergedPoint.Identity)))
+                    {
+                        if (mergedPoint is null)
+                        {
+                            // The values of the points are added up, as the scraper sees them as one series, so the metric is written again.
+                            histogramRegistry.Rollback(seriesMark);
+
+                            return this.WriteMetric(
+                                buffer,
+                                metricStart,
+                                metric,
+                                prometheusMetric,
+                                writeType,
+                                writeUnit,
+                                writeHelp,
+                                unitOverride,
+                                helpOverride,
+                                options.WithMergedPoints());
+                        }
+
+                        histogramRegistry.RecordDropped(metric.Name);
+                        continue;
+                    }
+
                     var hasNegativeBucketBounds = false;
                     var previousBound = double.NegativeInfinity;
 
                     long totalCount = 0;
+                    var bucketCounts = mergedPoint?.BucketCounts;
+                    var bucketIndex = 0;
                     foreach (var histogramMeasurement in metricPoint.GetHistogramBuckets())
                     {
                         hasNegativeBucketBounds |= histogramMeasurement.ExplicitBound < 0;
 
-                        totalCount += histogramMeasurement.BucketCount;
+                        totalCount += bucketCounts is null ? histogramMeasurement.BucketCount : bucketCounts[bucketIndex++];
 
                         cursor = this.WriteHistogramBucketName(buffer, cursor, prometheusMetric);
 
@@ -299,7 +407,7 @@ internal abstract class TextFormatSerializer
 
                         buffer[cursor++] = unchecked((byte)' ');
 
-                        cursor = WriteDouble(buffer, cursor, metricPoint.GetHistogramSum());
+                        cursor = WriteDouble(buffer, cursor, mergedPoint?.HistogramSum ?? metricPoint.GetHistogramSum());
 
                         buffer[cursor++] = AsciiLineFeed;
 
@@ -308,7 +416,7 @@ internal abstract class TextFormatSerializer
 
                         buffer[cursor++] = unchecked((byte)' ');
 
-                        cursor = WriteLong(buffer, cursor, metricPoint.GetHistogramCount());
+                        cursor = WriteLong(buffer, cursor, mergedPoint?.HistogramCount ?? metricPoint.GetHistogramCount());
                         buffer[cursor++] = AsciiLineFeed;
                     }
 
@@ -357,7 +465,7 @@ internal abstract class TextFormatSerializer
         do
         {
             var attribute = attributes.Current;
-            this.AddLabel(attribute.Key, attribute.Value, ref labels);
+            this.AddLabel(attribute.Key, attribute.Value, ref labels, ReservedLabelNames);
         }
         while (attributes.MoveNext());
 
@@ -378,14 +486,15 @@ internal abstract class TextFormatSerializer
     {
         // Doubles the supplied buffer size, throwing once growth would exceed
         // MaxSerializedTagsBufferSize so that serializing an oversized tag set fails
-        // fast instead of allocating without bound. An InvalidOperationException is
+        // fast instead of allocating without bound. A SerializedTagsTooLargeException is
         // used deliberately: the buffer-growth retry loops in PrometheusCollectionManager
-        // only retry on IndexOutOfRangeException/ArgumentException, so this terminates
-        // the scrape immediately rather than repeatedly re-entering this allocation.
+        // only retry on IndexOutOfRangeException/ArgumentException, so this does not cause
+        // the response buffer to grow, and the metric which the tags belong to is instead
+        // left out of the response, rather than the scrape failing as a whole.
         var newBufferSize = currentBufferSize * 2;
 
         return newBufferSize is <= 0 or > MaxSerializedTagsBufferSize
-            ? throw new InvalidOperationException("The serialized Prometheus tag set exceeded the maximum supported size.")
+            ? throw new SerializedTagsTooLargeException()
             : newBufferSize;
     }
 
@@ -627,11 +736,10 @@ internal abstract class TextFormatSerializer
             case Array or IEnumerable<KeyValuePair<string, object?>> or IEnumerable<KeyValuePair<string, string?>> or IDictionary:
                 return WriteLabelValue(buffer, cursor, PrometheusAnyValueWriter.Instance.ToLabelValueString(key, value));
 
-            case IFormattable formattableValue:
-                return WriteLabelValue(buffer, cursor, formattableValue.ToString(null, CultureInfo.InvariantCulture) ?? string.Empty);
-
             default:
-                return WriteLabelValue(buffer, cursor, value.ToString() ?? string.Empty);
+                // The value is converted before it is written so that an exception thrown by the value itself
+                // is not mistaken for the buffer being full, which the caller handles by resizing it and retrying.
+                return WriteLabelValue(buffer, cursor, ConvertToLabelValueString(key, value));
         }
     }
 
@@ -798,6 +906,12 @@ internal abstract class TextFormatSerializer
         return cursor;
     }
 
+    // The replacement character is written for each surrogate that is not part of a pair, so different values can be
+    // written as the same label value. Whether it was written is remembered for the current thread, from when it is reset.
+    internal static void ResetReplacementCharacterWritten() => replacementCharacterWritten = false;
+
+    internal static bool WasReplacementCharacterWritten() => replacementCharacterWritten;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int WriteExemplar(byte[] buffer, int cursor, in Exemplar exemplar, bool isLongValue)
     {
@@ -848,6 +962,55 @@ internal abstract class TextFormatSerializer
         return cursor;
     }
 
+    // The suffixes of the names of the samples which are written for a metric in addition to the name of the metric.
+    internal virtual string[] GetGeneratedSampleSuffixes(PrometheusMetric metric)
+        => metric.Type == PrometheusType.Histogram ? HistogramSampleSuffixes : [];
+
+    // Whether any of the keys of the tags are the same as another once they are escaped, or are not
+    // written as they are those of the labels of the metric, so that the series of different points can be the same.
+    internal bool HasCollidingTagKeys(TagKeyTracker tracker, Metric metric)
+    {
+        // Values of different types (such as 1 and "1"), or different arrays, can be written as the same label value.
+        if (tracker.HasAmbiguousValues)
+        {
+            return true;
+        }
+
+        // The keys are almost always unchanged by escaping, in which case none of them can be the same as another.
+        var anyChanged = false;
+        var reservedKeys = metric.MetricType.IsHistogram() ? ReservedHistogramLabelNames : ReservedLabelNames;
+
+        foreach (var key in tracker.Keys)
+        {
+            var outputKey = this.GetOutputLabelKey(key, tracker.OutputKeys);
+
+            if (Array.IndexOf(reservedKeys, outputKey) >= 0)
+            {
+                return true;
+            }
+
+            anyChanged |= !string.Equals(outputKey, key, StringComparison.Ordinal);
+        }
+
+        if (!anyChanged || tracker.Keys.Count < 2)
+        {
+            return false;
+        }
+
+        var outputKeys = tracker.ScratchOutputKeys;
+        outputKeys.Clear();
+
+        foreach (var key in tracker.Keys)
+        {
+            if (!outputKeys.Add(this.GetOutputLabelKey(key, tracker.OutputKeys)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int WriteTags(
         byte[] buffer,
@@ -885,6 +1048,10 @@ internal abstract class TextFormatSerializer
         var resourceConstantLabels = options.ResourceConstantLabels;
         var hasResourceConstantLabels = resourceConstantLabels is { Count: > 0 };
 
+        // The labels are written ordered by their names when the series that are the same are being dropped.
+        var tagKeys = options.TagKeys;
+        var sortLabels = options.Series is not null;
+
         try
         {
             if (writeEnclosingBraces)
@@ -907,7 +1074,7 @@ internal abstract class TextFormatSerializer
                 WriteScopeLabels();
             }
 
-            if (TryWritePointTags())
+            if (!sortLabels && TryWritePointTags())
             {
                 if (writeEnclosingBraces)
                 {
@@ -935,8 +1102,11 @@ internal abstract class TextFormatSerializer
                 }
             }
 
+            var slowTagIndex = 0;
+
             foreach (var tag in tags)
             {
+                tagKeys?.Observe(slowTagIndex++, tag.Key, tag.Value);
                 this.AddLabel(tag.Key, tag.Value, ref labels, reservedOutputKeys);
             }
 
@@ -948,7 +1118,7 @@ internal abstract class TextFormatSerializer
                 }
             }
 
-            return WriteLabels(buffer, cursor, labels, writeEnclosingBraces, quotedNameBytes, quotedNameSuffix);
+            return WriteLabels(buffer, cursor, labels, writeEnclosingBraces, quotedNameBytes, quotedNameSuffix, sortLabels: sortLabels);
         }
         finally
         {
@@ -974,10 +1144,17 @@ internal abstract class TextFormatSerializer
 
         bool TryWritePointTags()
         {
+            var tagIndex = 0;
+
             foreach (var tag in tags)
             {
+                tagKeys?.Observe(tagIndex++, tag.Key, tag.Value);
+
                 if (!TryWriteLabel(tag.Key, tag.Value))
                 {
+                    // The key is the same as that of another tag of the point once it is written, so the values
+                    // are merged into one label, which can be the same as the value of a tag of a different point.
+                    tagKeys?.ObserveRepeatedKey();
                     return false;
                 }
             }
@@ -1457,9 +1634,47 @@ internal abstract class TextFormatSerializer
         decimal decimalValue => decimalValue.ToString(CultureInfo.InvariantCulture),
         byte[] byteArrayValue when byteArrayValue.GetType() == typeof(byte[]) => Convert.ToBase64String(byteArrayValue),
         Array or IEnumerable<KeyValuePair<string, object?>> or IEnumerable<KeyValuePair<string, string?>> or IDictionary => PrometheusAnyValueWriter.Instance.ToLabelValueString(key, labelValue),
-        IFormattable formattableValue => formattableValue.ToString(null, CultureInfo.InvariantCulture) ?? string.Empty,
-        _ => labelValue.ToString() ?? string.Empty,
+        _ => ConvertToLabelValueString(key, labelValue),
     };
+
+    private static string ConvertToLabelValueString(string key, object value)
+    {
+        try
+        {
+            return (value is IFormattable formattableValue
+                ? formattableValue.ToString(null, CultureInfo.InvariantCulture)
+                : value.ToString()) ?? string.Empty;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // If ToString throws an exception then the value is ignored, as it is for the other exporters.
+            // Otherwise the scrape would fail, as would every later one that writes the same metric point.
+            PrometheusExporterEventSource.Log.UnsupportedAttributeType(value.GetType().ToString(), key);
+            return string.Empty;
+        }
+    }
+
+    private static string ReplaceInvalidSurrogates(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (!char.IsSurrogate(value[i]))
+            {
+                continue;
+            }
+
+            if (char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+            {
+                i++;
+                continue;
+            }
+
+            replacementCharacterWritten = true;
+            return Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(value));
+        }
+
+        return value;
+    }
 
     private static string NormalizeLabelKey(string value)
     {
@@ -1732,12 +1947,14 @@ internal abstract class TextFormatSerializer
             }
 
             charsConsumed = 1;
+            replacementCharacterWritten = true;
             return UnicodeReplacementCharacter;
         }
 
         if (char.IsLowSurrogate(character))
         {
             charsConsumed = 1;
+            replacementCharacterWritten = true;
             return UnicodeReplacementCharacter;
         }
 
@@ -1763,6 +1980,7 @@ internal abstract class TextFormatSerializer
             return WriteUnicodeNoEscape(buffer, cursor, char.ConvertToUtf32(current, value[index]));
         }
 
+        replacementCharacterWritten = true;
         return WriteUnicodeNoEscape(buffer, cursor, 0xFFFD);
     }
 #endif
@@ -1955,6 +2173,24 @@ internal abstract class TextFormatSerializer
         return true;
     }
 
+    // A stable insertion sort (so labels with the same name are still merged in the order that they were in), as there are few labels.
+    private static void SortByOutputKey(List<LabelData> labels)
+    {
+        for (var i = 1; i < labels.Count; i++)
+        {
+            var label = labels[i];
+            var j = i - 1;
+
+            while (j >= 0 && string.CompareOrdinal(labels[j].OutputKey, label.OutputKey) > 0)
+            {
+                labels[j + 1] = labels[j];
+                j--;
+            }
+
+            labels[j + 1] = label;
+        }
+    }
+
     private static int WriteLabels(
         byte[] buffer,
         int cursor,
@@ -1962,8 +2198,16 @@ internal abstract class TextFormatSerializer
         bool writeEnclosingBraces,
         ReadOnlySpan<byte> quotedNameBytes,
         string? quotedNameSuffix,
-        int? maxLabelSetCharacters = null)
+        int? maxLabelSetCharacters = null,
+        bool sortLabels = false)
     {
+        // When series are compared, the labels are written in order so that the same series is always written the same,
+        // and without those that have no value, as they are the same as labels that do not exist.
+        if (sortLabels && labels is List<LabelData> { Count: > 1 } sortable)
+        {
+            SortByOutputKey(sortable);
+        }
+
         if (writeEnclosingBraces)
         {
             buffer[cursor++] = unchecked((byte)'{');
@@ -1987,6 +2231,11 @@ internal abstract class TextFormatSerializer
             for (var i = 0; i < labels.Count; i++)
             {
                 var label = labels[i];
+
+                if (sortLabels && label.Value.Length == 0)
+                {
+                    continue;
+                }
 
                 if (WriteLabel(buffer, ref cursor, label.OutputKey, label.Value, maxLabelSetCharacters, ref labelSetCharacters))
                 {
@@ -2025,6 +2274,11 @@ internal abstract class TextFormatSerializer
             foreach (var key in orderedOutputKeys)
             {
                 var value = GetMergedLabelValue(groupedLabels[key]);
+
+                if (sortLabels && value.Length == 0)
+                {
+                    continue;
+                }
 
                 if (WriteLabel(buffer, ref cursor, key, value, maxLabelSetCharacters, ref labelSetCharacters))
                 {
@@ -2471,6 +2725,148 @@ internal abstract class TextFormatSerializer
         return value.Length;
     }
 
+    // Gets the point of each of the points of the metric, in order, with the values of the points that are the same series added up.
+    private List<MergedPoint> MergeSums(
+        byte[] buffer,
+        int cursor,
+        Metric metric,
+        PrometheusMetric prometheusMetric,
+        in TextFormatSerializerOptions options,
+        bool isLongValue)
+    {
+        var series = new Dictionary<string, MergedPoint>(StringComparer.Ordinal);
+        var points = new List<MergedPoint>();
+
+        // The series are written where the metric is about to be, and are written over once the values are known.
+        // That each new series is kept there means that what is kept cannot be more than the buffer can hold.
+        var scratch = cursor;
+
+        foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+        {
+            var seriesEnd = this.WriteSeriesAndTags(
+                buffer,
+                scratch,
+                metric,
+                prometheusMetric,
+                metricPoint.Tags,
+                options,
+                suffix: null,
+                reservedOutputKeys: ReservedLabelNames);
+
+            var identity = SeriesRegistry.GetIdentity(buffer, scratch, seriesEnd - scratch);
+
+            if (!series.TryGetValue(identity, out var mergedPoint))
+            {
+                series[identity] = mergedPoint = new MergedPoint(identity);
+
+                // A series that has been written for another metric is dropped, so it is not kept.
+                if (options.Series?.Contains(identity) != true)
+                {
+                    scratch = seriesEnd;
+                }
+            }
+
+            if (isLongValue)
+            {
+                mergedPoint.SumInteger += metricPoint.GetSumLong();
+            }
+            else
+            {
+                mergedPoint.SumDouble += metricPoint.GetSumDouble();
+            }
+
+            points.Add(mergedPoint);
+        }
+
+        return points;
+    }
+
+    private List<MergedPoint> MergeHistograms(byte[] buffer, int cursor, Metric metric, in TextFormatSerializerOptions options)
+    {
+        var series = new Dictionary<string, MergedPoint>(StringComparer.Ordinal);
+        var points = new List<MergedPoint>();
+
+        // The labels of each new series are kept where the metric is about to be, and are written over once the values
+        // are known, as are the counts of its buckets, which are only accounted for, so that what is kept cannot be more
+        // than the buffer can hold. As each bucket is written as a line of its own, which is longer than its count, a metric
+        // that fits is never more than that.
+        var scratch = cursor;
+
+        foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+        {
+            var serializedTagsBuffer = this.SerializeTagsToPooledBuffer(
+                metric,
+                metricPoint.Tags,
+                options,
+                ReservedHistogramLabelNames,
+                out var serializedTagsLength);
+
+            try
+            {
+                var identity = SeriesRegistry.GetIdentity(serializedTagsBuffer, 0, serializedTagsLength);
+
+                var keep = false;
+
+                if (!series.TryGetValue(identity, out var mergedPoint))
+                {
+                    series[identity] = mergedPoint = new MergedPoint(identity);
+                    keep = true;
+                }
+
+                points.Add(mergedPoint);
+
+                // A series written for another metric will be dropped, so its bucket counts are not needed.
+                // Keep its identity so that it is reported as dropped once, even if several points share it.
+                if (options.Series?.Contains(identity) == true)
+                {
+                    continue;
+                }
+
+                if (keep)
+                {
+                    new ReadOnlySpan<byte>(serializedTagsBuffer, 0, serializedTagsLength).CopyTo(new Span<byte>(buffer, scratch, serializedTagsLength));
+                    scratch += serializedTagsLength;
+                }
+
+                // The points of a metric all have the same buckets.
+                var bucketCounts = mergedPoint.BucketCounts ??= [];
+                var bucketIndex = 0;
+                foreach (var histogramMeasurement in metricPoint.GetHistogramBuckets())
+                {
+                    if (bucketIndex == bucketCounts.Count)
+                    {
+                        bucketCounts.Add(histogramMeasurement.BucketCount);
+                    }
+                    else
+                    {
+                        bucketCounts[bucketIndex] += histogramMeasurement.BucketCount;
+                    }
+
+                    bucketIndex++;
+                }
+
+                if (keep)
+                {
+                    scratch += bucketIndex * sizeof(long);
+
+                    if (scratch > buffer.Length)
+                    {
+                        throw new ArgumentOutOfRangeException(nameof(buffer), "The buffer is not large enough for the buckets of the histogram.");
+                    }
+                }
+
+                mergedPoint.HistogramSum += metricPoint.GetHistogramSum();
+                mergedPoint.HistogramCount += metricPoint.GetHistogramCount();
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(serializedTagsBuffer);
+            }
+        }
+
+        return points;
+    }
+
     private string[] GetReservedExemplarOutputKeys()
     {
         // The built-in trace_id/span_id exemplar labels are added under their escaped output keys,
@@ -2496,8 +2892,26 @@ internal abstract class TextFormatSerializer
     // the negotiated scheme reverses it correctly; for example "otel_scope_dot_name" would
     // otherwise be incorrectly decoded under the dots scheme into "otel_scope.name", losing
     // the required "otel_scope_" prefix. The underscores scheme leaves the key unchanged.
+    // The output keys of a response are remembered, as most of the keys that are escaped are for the tags of every metric.
+    private string GetOutputLabelKey(string value, Dictionary<string, string> cache)
+    {
+        if (!cache.TryGetValue(value, out var outputKey))
+        {
+            outputKey = this.GetOutputLabelKey(value);
+            cache[value] = outputKey;
+        }
+
+        return outputKey;
+    }
+
     private string GetOutputLabelKey(string value)
     {
+        if (this.Escaping == EscapingScheme.AllowUtf8)
+        {
+            // Sorting and merging must use the same keys that the UTF-8 writer produces.
+            return string.IsNullOrEmpty(value) ? "_" : ReplaceInvalidSurrogates(value);
+        }
+
         // The dots and values schemes produce a reversible, legacy-valid ASCII label name. The
         // underscores scheme replaces discouraged characters and collapses consecutive ones.
         if (this.Escaping != EscapingScheme.Underscores)

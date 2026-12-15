@@ -71,7 +71,7 @@ own. The directory is created if it does not exist. The process must have
 permission to create and write files there.
 
 On Linux and macOS the SDK creates the directory and the log files owner-only
-(`0700` and `0600`) on .NET 8+, because the preamble and the logged events can
+(`0700` and `0600`) on .NET 10+, because the preamble and the logged events can
 contain sensitive details. Another account that needs to read the files, such as
 a log shipper, must be granted access explicitly. Directories that already
 exist keep their permissions.
@@ -107,6 +107,10 @@ Turn everything off again, overriding the other environment variables:
 ```sh
 export OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS=none
 ```
+
+This does not disable a valid legacy `OTEL_DIAGNOSTICS.json` file. See
+[Legacy self-diagnostics mechanism](#legacy-self-diagnostics-mechanism) for
+configuration precedence.
 
 > [!TIP]
 > The level defaults to `Warning`, which is intended to be safe to leave
@@ -297,7 +301,7 @@ precedence over both.
 | Variable | Sets | Accepted values |
 | -------- | ---- | --------------- |
 | `OTEL_LOG_LEVEL` | `MinimumLevel` | OTel log level names (`error`, `warn`, `info`, `debug`, `trace`, `none`) or .NET `LogLevel` names. Case-insensitive. See [Log levels](#log-levels). |
-| `OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS` | Which sinks are enabled | A comma-separated list of `file`, `stdout`, `stderr`, and `console`. Use `none` alone to disable all output. |
+| `OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS` | Which sinks are enabled | A comma-separated list of `file`, `stdout`, `stderr`, and `console`. Use `none` alone to disable environment-variable sink defaults, not the legacy JSON file. |
 | `OTEL_DOTNET_SELF_DIAGNOSTICS_LOG_DIRECTORY` | `LogDirectory` | Any absolute or relative directory path. |
 | `OTEL_DOTNET_SELF_DIAGNOSTICS_ENV_VARS` | `EnvironmentVariables` | `none`, `names`, `knownsafe`, `all`. |
 
@@ -316,7 +320,8 @@ ignored. The recognised tokens are:
 * `stderr` - the console sink, writing to standard error.
 * `console` - an alias for `stdout,stderr`, for anyone arriving with the .NET
   auto-instrumentation agent's vocabulary.
-* `none` - disables all sinks, regardless of what else is in the list.
+* `none` - disables environment-variable sink defaults, regardless of what else
+  is in the list. A legacy JSON file can still enable diagnostics.
 
 The following table summarises all combinations of the two variables and their
 effect on file output:
@@ -381,6 +386,11 @@ and `Critical` events.
 
 There is no OpenTelemetry specification token for `Critical`; use the .NET name
 if you need it.
+
+Events written at
+[`EventLevel.LogAlways`](https://learn.microsoft.com/dotnet/api/system.diagnostics.tracing.eventlevel)
+are recorded as `Information` but are captured at any enabled `MinimumLevel`,
+matching `EventSource` semantics. Nothing is captured at `None`.
 
 > [!NOTE]
 > The default is `Warning`, which **diverges from the OpenTelemetry
@@ -482,14 +492,14 @@ If an environment variable was set to a value that could not be parsed, a
 `Configuration Warnings:` block appears above the snapshot naming the variable,
 the rejected value, and the accepted values. Options are constructed before any
 sink exists, so the preamble is the only place such a failure can be reported.
+Legacy JSON activation and value mappings are also reported in this block.
 
 The console sink writes entries only; it has no preamble.
 
 ### Log entries
 
-Each entry is one line, plus additional lines for an exception when one is
-attached. The prefix is fixed-width and padded so that messages line up under
-the column header:
+Each entry starts on a new line with a prefix. The prefix is fixed-width and
+padded so that messages line up under the column header:
 
 ```text
 [<timestamp>][<threadId>][<spanId>][<level>]  <message> {EventId} <traceparent>
@@ -527,6 +537,15 @@ When an entry carries a .NET exception object rather than a pre-formatted
 message, the full `Exception.ToString()` - message, stack trace, and inner
 exceptions - follows on the lines after the entry.
 
+An entry is usually one line, but its message can contain line breaks (for
+example a response received from a backend) and an attached exception adds more.
+Every non-empty line of an entry after its first is indented by four spaces, so
+only a line which starts with the prefix begins a new entry. Line breaks (CR, LF
+or CRLF) are written as the platform's line ending, and line breaks at the end of
+the text are dropped. Tab is written as-is. Every other control character, and
+the Unicode line and paragraph separators (U+2028 and U+2029), is written as its
+`\uXXXX` escape.
+
 ### File naming and rollover
 
 Files are named:
@@ -538,8 +557,15 @@ otel-dotnet-{pid}-{processName}-{processStartTime:yyyyMMdd-HHmmss.fffffff}-{inde
 The index increases monotonically for the lifetime of the process. When the
 current file reaches `FileSizeLimitKilobytes` it is closed and index `+ 1` is
 opened with its own preamble; nothing is ever truncated or overwritten in place.
+If the next name is already in use by something else, that entry is left
+untouched and the file is opened immediately with a unique identifier added
+before the index instead, for example
+`otel-dotnet-{pid}-{processName}-{processStartTime}-{unique}-{index}.log`.
 When `MaxRetainedFiles` is positive, opening a new file after that limit is
-reached deletes the oldest. Setting `FileSizeLimitKilobytes` to `0` produces a
+reached deletes the oldest. Only files that the process created while
+`MaxRetainedFiles` was positive are deleted: files written while it was `0`
+(unlimited), and any other files in the directory, are not pruned if a positive
+limit is configured later. Setting `FileSizeLimitKilobytes` to `0` produces a
 single unbounded file.
 
 > [!NOTE]
@@ -731,39 +757,57 @@ application's .NET configuration setup; the SDK does not change that behavior.
 
 ## Legacy self-diagnostics mechanism
 
-Before the mechanism described on this page was added, the SDK was configured by
-dropping an `OTEL_DIAGNOSTICS.json` file into the working directory of the
-process. The SDK re-read it periodically and wrote to a fixed-size file
-named `ExecutableName.ProcessId.log`:
+The legacy `OTEL_DIAGNOSTICS.json` file is still supported, but now configures
+the same pipeline described above. It is superseded by `SelfDiagnosticsOptions`
+and will be removed in a future major version. Prefer [options bound to a
+reloading configuration section](#changing-the-configuration-at-runtime) for new
+applications.
+
+Place the file in the process's working directory or application base directory
+(the working directory takes precedence). The SDK reads it at initialization and
+polls every 10 seconds, so creating or changing it can enable or update diagnostics
+without a restart. Deleting it disables this source.
 
 ```json
 {
     "LogDirectory": ".",
     "FileSize": 32768,
-    "LogLevel": "Warning",
-    "FormatMessage": "true"
+    "LogLevel": "Warning"
 }
 ```
 
-* `LogDirectory` - absolute, or relative to the working directory.
-* `FileSize` - the log file size in KiB, clamped to the range `[1024, 131072]`.
-  The file is fixed-size and overwritten circularly, so older entries may be
-  overwritten when the file is full.
-* `LogLevel` - an
+* `LogDirectory` - absolute, or relative to the current working directory.
+* `FileSize` - the approximate total disk space to use, in KiB, clamped to
+  `[1024, 131072]`. It is split evenly across two files: when the current
+  file fills up, the older one is deleted and a new one is started.
+* `LogLevel` - a case-sensitive
   [`EventLevel`](https://learn.microsoft.com/dotnet/api/system.diagnostics.tracing.eventlevel)
-  name, not a `LogLevel` name.
-* `FormatMessage` - whether `{0}`-style placeholders in messages are replaced
-  with their argument values. Defaults to `false`.
+  name. Levels map to their .NET equivalents: `Informational` becomes
+  `Information`, `Verbose` becomes `Debug`, and `LogAlways` becomes `Trace`.
 
-Deleting the file disables it. An unparsable file is treated as invalid and no
-output is produced.
+`LogDirectory`, `FileSize`, and `LogLevel` are required. Missing, unreadable, or
+invalid configuration disables this source. A file that cannot be read right
+now because another process holds a lock on it does not: the configuration
+already applied is kept and the file is read again at the next poll.
 
-That mechanism still works and is unchanged, but it is superseded by everything
-described above and will be removed in a future major version. It runs
-independently of the mechanism described above, so if you configure both you
-will get two copies of every event, in two different formats.
+`FormatMessage` is now ignored; messages are always formatted. Output uses the
+standard [entry format](#log-entries), [preamble](#file-preamble), and
+[rolling files](#file-naming-and-rollover) instead of the old circular
+`{executable}.{pid}.log` file. Unlike other file sink configurations, the
+legacy file does not write a `logging to` notice to standard error when a log
+file is opened.
 
-> [!TIP]
-> Prefer the new mechanism for anything new. The one remaining reason to
-> use the legacy file is if the process is already running without a reloading
-> configuration source and you need diagnostics without a restart.
+Entries are now written asynchronously through the shared bounded queue. If the
+queue fills, new entries are dropped and a warning reports the number dropped.
+
+> [!NOTE]
+> **Precedence:** if any other source configures a self-diagnostics sink, whether
+> through environment variables, code, or a bound configuration section, that
+> configuration wins. The legacy file is ignored and a warning event is emitted.
+>
+> Setting only `MinimumLevel`, including `None` or `OTEL_LOG_LEVEL=none`, does
+> not count as configuring a sink. Neither does
+> `OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS=none`: a valid legacy file can still enable
+> its file sink. A provider with a configured sink and `MinimumLevel = None`
+> suppresses output once registered. The legacy file may activate diagnostics
+> during SDK initialization, before provider options are applied.
