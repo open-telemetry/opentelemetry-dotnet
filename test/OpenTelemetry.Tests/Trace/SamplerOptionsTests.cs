@@ -10,6 +10,7 @@ using OpenTelemetry.Tests;
 
 namespace OpenTelemetry.Trace.Tests;
 
+[Collection(EventSourceCollectionDefinition.Name)]
 public sealed class SamplerOptionsTests
 {
     private const int TracerProviderSdkEventId = 46;
