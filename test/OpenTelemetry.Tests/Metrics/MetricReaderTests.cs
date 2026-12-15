@@ -743,6 +743,346 @@ public class MetricReaderTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Shutdown_WhenCustomOnShutdownHandsFinalCollectionToExistingWorker_Succeeds(bool workerQueuedBehindCollection)
+    {
+        using var reader = new OwnWorkerMetricReader(blockFirstCollection: workerQueuedBehindCollection);
+        using var workerQueued = new ManualResetEventSlim();
+
+        // Only the worker's scheduled collection waits for a collection in progress
+        reader.WaitingForCollectionInProgress = () => workerQueued.Set();
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        if (!workerQueuedBehindCollection)
+        {
+            // The worker was started before shutdown, so it is not in the shutdown scope,
+            // but its final collection must still run.
+            Assert.True(provider.Shutdown());
+            Assert.Equal(1, reader.CollectCallCount);
+            return;
+        }
+
+        var firstCall = RunOnDedicatedThread(() => reader.Collect());
+        Task<bool>? shutdownCall = null;
+
+        try
+        {
+            Assert.True(reader.FirstCollectionStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            reader.TriggerScheduledCollect();
+            Assert.True(workerQueued.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // OnShutdown signals the worker and waits for it while the worker is still queued
+            shutdownCall = RunOnDedicatedThread(() => provider.Shutdown());
+            Assert.True(reader.ShutdownStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            reader.AllowFirstCollectionToFinish.Set();
+        }
+
+        Assert.NotNull(shutdownCall);
+        Assert.True(await shutdownCall);
+        Assert.True(await firstCall);
+
+        // The first collection, the worker's queued scheduled collection, then its final collection
+        Assert.Equal(3, reader.CollectCallCount);
+    }
+
+    [Fact]
+    public async Task Collect_WhenOrdinaryWaiterRunsQueuedShutdownCollection_RejectsLaterCalls()
+    {
+        using var firstExportStarted = new ManualResetEventSlim();
+        using var allowFirstExportToFinish = new ManualResetEventSlim();
+        using var secondExportStarted = new ManualResetEventSlim();
+        using var allowSecondExportToFinish = new ManualResetEventSlim();
+
+        var exportCount = 0;
+        var exportsAfterExporterShutdown = 0;
+        var exporterShutdown = false;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = _ =>
+        {
+            if (Volatile.Read(ref exporterShutdown))
+            {
+                Interlocked.Increment(ref exportsAfterExporterShutdown);
+            }
+
+            switch (Interlocked.Increment(ref exportCount))
+            {
+                case 1:
+                    firstExportStarted.Set();
+                    allowFirstExportToFinish.Wait(TimeSpan.FromSeconds(30));
+                    break;
+                case 2:
+                    secondExportStarted.Set();
+                    allowSecondExportToFinish.Wait(TimeSpan.FromSeconds(30));
+                    break;
+            }
+
+            return ExportResult.Success;
+        };
+        exporter.OnShutdownFunc = _ =>
+        {
+            Volatile.Write(ref exporterShutdown, true);
+            return true;
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new BaseExportingMetricReader(exporter);
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        meter.CreateCounter<long>("test_counter").Add(1);
+
+        using var queuedCall = new CollectCallThread(() => reader.Collect());
+        using var shutdownCall = new CollectCallThread(() => provider.Shutdown());
+        reader.WaitingForCollectionInProgress = () =>
+        {
+            if (Environment.CurrentManagedThreadId == queuedCall.ManagedThreadId)
+            {
+                queuedCall.SignalRegisteredToWait();
+            }
+            else if (Environment.CurrentManagedThreadId == shutdownCall.ManagedThreadId)
+            {
+                shutdownCall.SignalRegisteredToWait();
+
+                // Hold shutdown back so that the ordinary call runs the collection both wait for
+                secondExportStarted.Wait(TimeSpan.FromSeconds(30));
+            }
+        };
+
+        var firstCall = RunOnDedicatedThread(() => reader.Collect());
+
+        try
+        {
+            Assert.True(firstExportStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // An ordinary call and shutdown both wait for the next collection
+            queuedCall.Start();
+            Assert.True(queuedCall.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+            shutdownCall.Start();
+            Assert.True(shutdownCall.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            allowFirstExportToFinish.Set();
+            Assert.True(secondExportStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // The ordinary call is running the collection shutdown waits for, which makes it
+            // shutdown's final collection, so no follow-up export may be scheduled after it.
+            Assert.False(provider.ForceFlush());
+        }
+        finally
+        {
+            allowFirstExportToFinish.Set();
+            allowSecondExportToFinish.Set();
+        }
+
+        Assert.True(queuedCall.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(shutdownCall.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(await firstCall);
+
+        Assert.True(queuedCall.Result);
+        Assert.True(shutdownCall.Result);
+        Assert.Equal(2, Volatile.Read(ref exportCount));
+        Assert.Equal(0, Volatile.Read(ref exportsAfterExporterShutdown));
+    }
+
+    [Fact]
+    public async Task Collect_WhenQueuedCollectionTimesOutInObservableCallbacks_DoesNotDropDeltaMeasurements()
+    {
+        using var exportStarted = new ManualResetEventSlim();
+        using var allowExportToFinish = new ManualResetEventSlim();
+
+        var exportCount = 0;
+        var slowCallbacks = 0;
+        long counterSumInLastExport = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = batch =>
+        {
+            long counterSum = 0;
+            foreach (var metric in batch)
+            {
+                if (metric.Name == "test_counter")
+                {
+                    foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+                    {
+                        counterSum += metricPoint.GetSumLong();
+                    }
+                }
+            }
+
+            Volatile.Write(ref counterSumInLastExport, counterSum);
+
+            if (Interlocked.Increment(ref exportCount) == 1)
+            {
+                exportStarted.Set();
+                allowExportToFinish.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            return ExportResult.Success;
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new BaseExportingMetricReader(exporter)
+        {
+            TemporalityPreference = MetricReaderTemporalityPreference.Delta,
+        };
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        var counter = meter.CreateCounter<long>("test_counter");
+        meter.CreateObservableGauge(
+            "test_gauge",
+            () =>
+            {
+                if (Volatile.Read(ref slowCallbacks) == 1)
+                {
+                    // Uses up the rest of the queued call's timeout
+                    Thread.Sleep(1_000);
+                }
+
+                return 1;
+            });
+
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        using var queuedCall = new CollectCallThread(() => reader.Collect(500));
+        CollectCallThread.RegisterWaitHook(reader, queuedCall);
+
+        var firstCall = RunOnDedicatedThread(() => reader.Collect());
+
+        try
+        {
+            Assert.True(exportStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // Recorded after the first collection took its snapshot
+            counter.Add(5);
+            Volatile.Write(ref slowCallbacks, 1);
+
+            queuedCall.Start();
+            Assert.True(queuedCall.WaitUntilWaitingInCollect(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            allowExportToFinish.Set();
+        }
+
+        Assert.True(queuedCall.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(await firstCall);
+        Assert.False(queuedCall.Result);
+
+        // The timed out collection must not have taken (and dropped) the delta snapshot
+        Volatile.Write(ref slowCallbacks, 0);
+        Assert.True(reader.Collect());
+        Assert.Equal(5, Volatile.Read(ref counterSumInLastExport));
+    }
+
+    [Fact]
+    public void Shutdown_WithMultipleReaders_CustomOnShutdownCallingOnCollect_DoesNotInvokeObservableCallbacksAgain()
+    {
+        var callbackCount = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter1 = new DelegatingExporter<Metric> { OnExportFunc = _ => ExportResult.Success };
+        var exporter2 = new DelegatingExporter<Metric> { OnExportFunc = _ => ExportResult.Success };
+        var reader1 = new BaseExportingMetricReader(exporter1);
+        var reader2 = new OnCollectOnShutdownMetricReader(exporter2);
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        meter.CreateObservableGauge(
+            "test_gauge",
+            () =>
+            {
+                Interlocked.Increment(ref callbackCount);
+                return 1;
+            });
+
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader1)
+            .AddReader(reader2)
+            .Build();
+
+        Assert.True(provider.Shutdown());
+
+        // CompositeMetricReader invokes the callbacks once for all of its readers
+        Assert.Equal(1, Volatile.Read(ref callbackCount));
+    }
+
+#if NET
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shutdown_DoesNotLeaveShutdownScopeInCallingExecutionContext(bool multipleReaders)
+    {
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        var builder = Sdk.CreateMeterProviderBuilder().AddMeter(meter.Name);
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        builder.AddReader(new BaseExportingMetricReader(new DelegatingExporter<Metric> { OnExportFunc = _ => ExportResult.Success }));
+
+        if (multipleReaders)
+        {
+            builder.AddReader(new BaseExportingMetricReader(new DelegatingExporter<Metric> { OnExportFunc = _ => ExportResult.Success }));
+        }
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var provider = builder.Build();
+
+        var shutdownResult = false;
+        var sameExecutionContext = false;
+        Exception? exception = null;
+
+        Thread thread;
+
+        // Start from an empty execution context, so any value left behind changes it
+        using (ExecutionContext.SuppressFlow())
+        {
+            thread = new Thread(() =>
+            {
+                try
+                {
+                    var before = ExecutionContext.Capture();
+                    shutdownResult = provider.Shutdown();
+                    sameExecutionContext = ReferenceEquals(before, ExecutionContext.Capture());
+                }
+                catch (Exception ex)
+                {
+                    exception = ex;
+                }
+            });
+            thread.Start();
+        }
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(30)));
+        Assert.Null(exception);
+        Assert.True(shutdownResult);
+        Assert.True(sameExecutionContext);
+    }
+#endif
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task PeriodicExportingMetricReader_ShutdownDuringForceFlush_ExportsMeasurementsEvenAfterExportTimeout(bool threadingDisabled)
     {
         using var threadingOverride = ThreadingHelper.BeginThreadingOverride(threadingDisabled);
@@ -2018,6 +2358,98 @@ public class MetricReaderTests
 
             base.Dispose(disposing);
         }
+    }
+
+    // A reader whose OnShutdown hands the final collection to a worker thread it started
+    // earlier, so no shutdown scope can flow to the worker's Collect calls.
+    private sealed class OwnWorkerMetricReader : MetricReader
+    {
+        private readonly bool blockFirstCollection;
+        private readonly SemaphoreSlim trigger = new(0);
+        private readonly Thread worker;
+        private int collectCallCount;
+        private volatile bool shutdownRequested;
+        private bool finalCollectResult;
+
+        public OwnWorkerMetricReader(bool blockFirstCollection)
+        {
+            this.blockFirstCollection = blockFirstCollection;
+            this.worker = new Thread(this.Run) { IsBackground = true };
+            this.worker.Start();
+        }
+
+        public ManualResetEventSlim FirstCollectionStarted { get; } = new();
+
+        public ManualResetEventSlim AllowFirstCollectionToFinish { get; } = new();
+
+        public ManualResetEventSlim ShutdownStarted { get; } = new();
+
+        public int CollectCallCount => Volatile.Read(ref this.collectCallCount);
+
+        public void TriggerScheduledCollect() => this.trigger.Release();
+
+        protected override bool OnCollect(int timeoutMilliseconds)
+        {
+            if (Interlocked.Increment(ref this.collectCallCount) == 1 && this.blockFirstCollection)
+            {
+                this.FirstCollectionStarted.Set();
+                return this.AllowFirstCollectionToFinish.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            return true;
+        }
+
+        protected override bool OnShutdown(int timeoutMilliseconds)
+        {
+            this.shutdownRequested = true;
+            this.ShutdownStarted.Set();
+            this.trigger.Release();
+
+            return this.worker.Join(TimeSpan.FromSeconds(30)) && this.finalCollectResult;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                this.FirstCollectionStarted.Dispose();
+                this.AllowFirstCollectionToFinish.Dispose();
+                this.ShutdownStarted.Dispose();
+                this.trigger.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+
+        private void Run()
+        {
+            try
+            {
+                while (true)
+                {
+                    this.trigger.Wait();
+
+                    if (this.shutdownRequested)
+                    {
+                        this.finalCollectResult = this.Collect();
+                        return;
+                    }
+
+                    this.Collect();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // The reader was disposed without being shut down
+            }
+        }
+    }
+
+    private sealed class OnCollectOnShutdownMetricReader(BaseExporter<Metric> exporter)
+        : BaseExportingMetricReader(exporter)
+    {
+        protected override bool OnShutdown(int timeoutMilliseconds)
+            => this.OnCollect(timeoutMilliseconds);
     }
 
     private sealed class DerivedPeriodicExportingMetricReader(

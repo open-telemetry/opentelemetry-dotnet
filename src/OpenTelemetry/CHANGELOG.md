@@ -20,6 +20,10 @@ Notes](../../RELEASENOTES.md).
 * Fixed `PeriodicExportingMetricReader.Shutdown()` ignoring a failed final
   export or counting wait time against its per-export timeout.
   ([#8248](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8248))
+* `MetricReader.Collect()` and `MeterProvider.ForceFlush()` now return `false`
+  without collecting once the reader's final shutdown collection has started,
+  instead of exporting again after the exporter has been shut down.
+  ([#8248](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8248))
 
 ## 1.22.0
 
