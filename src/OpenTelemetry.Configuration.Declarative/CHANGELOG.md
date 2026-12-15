@@ -97,4 +97,4 @@ Notes](../../RELEASENOTES.md).
   at start-up. A missing or empty `propagator` leaves the propagator unchanged
   and logs a warning. `composite_list: none` turns OpenTelemetry's propagation
   off.
-  ([#XXXX](https://github.com/open-telemetry/opentelemetry-dotnet/pull/XXXX))
+  ([#8247](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8247))
