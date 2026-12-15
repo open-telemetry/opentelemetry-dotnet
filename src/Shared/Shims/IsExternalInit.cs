@@ -4,7 +4,7 @@
 #if NETFRAMEWORK || NETSTANDARD2_0_OR_GREATER
 namespace System.Runtime.CompilerServices;
 
-// This enabled "init" keyword in net462 + netstandard2.0 targets.
+// This enabled "init" keyword in net47 + netstandard2.0 targets.
 internal sealed class IsExternalInit
 {
 }

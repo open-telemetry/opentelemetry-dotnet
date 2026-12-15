@@ -23,6 +23,10 @@
     <PackageReference Include="YamlDotNet" VersionOverride="[18.1.0,)" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$([MSBuild]::GetTargetFrameworkIdentifier(`$(TargetFramework)`))' == '.NETFramework'">
+    <PackageReference Include="System.Runtime.InteropServices.RuntimeInformation" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\OpenTelemetry\OpenTelemetry.csproj" />
     <!-- TODO: Remove this reference once exporters ship their own component providers. See https://github.com/open-telemetry/opentelemetry-dotnet/issues/7824 -->
