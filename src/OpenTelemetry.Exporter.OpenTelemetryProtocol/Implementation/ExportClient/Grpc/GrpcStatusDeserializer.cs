@@ -36,7 +36,7 @@ internal static class GrpcStatusDeserializer
         }
         catch (Exception ex)
         {
-            OpenTelemetryProtocolExporterEventSource.Log.GrpcRetryDelayParsingFailed(grpcStatusDetailsHeader, ex);
+            OpenTelemetryProtocolExporterEventSource.Log.GrpcRetryDelayParsingFailed(ex);
             return null;
         }
 

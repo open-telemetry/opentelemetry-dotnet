@@ -104,7 +104,7 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
             }
 
             var trailingHeaders = httpResponse.TrailingHeaders();
-            var status = GrpcProtocolHelpers.GetResponseStatus(httpResponse, trailingHeaders);
+            var status = GrpcProtocolHelpers.GetResponseStatus(httpResponse, trailingHeaders, out var statusHeaders);
 
             if (string.Equals(status.Detail, Status.NoReplyDetailMessage, StringComparison.Ordinal))
             {
@@ -138,7 +138,7 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
                 // headers which can only be reliably accessed after reading
                 // the response body.
                 trailingHeaders = httpResponse.TrailingHeaders();
-                status = GrpcProtocolHelpers.GetResponseStatus(httpResponse, trailingHeaders);
+                status = GrpcProtocolHelpers.GetResponseStatus(httpResponse, trailingHeaders, out statusHeaders);
             }
 
             if (status.StatusCode == StatusCode.OK)
@@ -150,7 +150,12 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
             string? grpcStatusDetailsHeader = null;
             if (status.StatusCode is StatusCode.ResourceExhausted or StatusCode.Unavailable)
             {
-                grpcStatusDetailsHeader = GrpcProtocolHelpers.GetHeaderValue(trailingHeaders, GrpcStatusDetailsHeader);
+                // Trailers-only responses carry the status and its details in the response headers.
+                // Ignore ambiguous optional details while keeping the parsed gRPC status.
+                grpcStatusDetailsHeader = GrpcProtocolHelpers.GetHeaderValue(
+                    statusHeaders,
+                    GrpcStatusDetailsHeader,
+                    throwOnMultipleValues: false);
             }
 
             // The encodings the server supports are only needed to decide whether a request that

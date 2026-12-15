@@ -88,11 +88,12 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
     }
 
     [NonEvent]
-    public void GrpcRetryDelayParsingFailed(string? grpcStatusDetailsHeader, Exception ex)
+    public void GrpcRetryDelayParsingFailed(Exception ex)
     {
         if (Log.IsEnabled(EventLevel.Warning, EventKeywords.All))
         {
-            this.GrpcRetryDelayParsingFailed(grpcStatusDetailsHeader ?? "null", ex.ToInvariantString());
+            // Retain the header field in the event payload with a fixed redaction marker.
+            this.GrpcRetryDelayParsingFailed(SensitiveDataHelper.RedactedValue, ex.GetType().Name);
         }
     }
 
@@ -203,7 +204,7 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
     public void ExportFailure(string endpoint, string message, string statusString)
         => this.WriteEvent(23, endpoint, message, statusString);
 
-    [Event(24, Message = "Failed to parse gRPC retry delay from header grpcStatusDetailsHeader: '{0}'. Exception: {1}", Level = EventLevel.Warning)]
+    [Event(24, Message = "Failed to parse gRPC retry delay ({1}).", Level = EventLevel.Warning)]
     public void GrpcRetryDelayParsingFailed(string grpcStatusDetailsHeader, string exception)
         => this.WriteEvent(24, grpcStatusDetailsHeader, exception);
 

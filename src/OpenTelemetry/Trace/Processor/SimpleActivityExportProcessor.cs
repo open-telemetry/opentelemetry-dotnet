@@ -44,16 +44,9 @@ public class SimpleActivityExportProcessor : SimpleExportProcessor<Activity>
         if (!data.Recorded)
 #pragma warning restore CA1062 // Validate arguments of public methods - needed for netstandard2.1
         {
-            if (data.IsAllDataRequested)
-            {
-                // RECORD_ONLY: the span reaches the processor but by design is never
-                // handed to an exporter, so its processing is complete and successful.
-                SdkSelfObservability.SpanProcessedCounter.Add(1, this.successTags);
-            }
-
-            // Note: TracerProviderSdk does not invoke processors for activities with
-            // IsAllDataRequested set to false (spans the sampler dropped), so that case is
-            // only reachable when OnEnd is called directly. Such spans are not counted.
+            // Non-sampled spans (RECORD_ONLY, or dropped spans when OnEnd is called
+            // directly) are never handed to an exporter and MUST NOT be counted by
+            // otel.sdk.processor.span.processed, during normal operation or after shutdown.
             return;
         }
 

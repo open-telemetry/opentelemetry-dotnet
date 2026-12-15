@@ -6,6 +6,18 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0
+
+Released 2026-Dec-14
+
+## 1.22.0-rc.2
+
+Released 2026-Dec-14
+
+## 1.22.0-rc.1
+
+Released 2026-Dec-02
+
 * **Breaking Change**: Isolate ambient baggage updates between execution contexts.
   Changes made in awaited async methods no longer update their caller's baggage.
   Enable the `OpenTelemetry.Baggage.AllowUnsafeLegacyFlow` AppContext switch at

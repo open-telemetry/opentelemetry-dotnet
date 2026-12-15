@@ -7,6 +7,10 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0-beta.1
+
+Released 2026-Dec-14
+
 * Fixed every scrape failing once a metric point has an attribute value whose
   conversion to a string throws an exception. The value of such an attribute is
   now treated as empty, and a warning event is written.
@@ -39,6 +43,9 @@ Notes](../../RELEASENOTES.md).
 * The exporter can now cancel slow writes of an older scrape response when
   another scrape is waiting for a response buffer.
   ([#8168](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8168))
+
+* Updated OpenTelemetry core component version(s) to `1.22.0`.
+  ([#8244](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8244))
 
 ## 1.21.0-beta.1
 

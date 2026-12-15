@@ -4,7 +4,14 @@ This file contains individual changes for the OpenTelemetry.Exporter.Zipkin
 package. For highlights and announcements covering all components see: [Release
 Notes](../../RELEASENOTES.md).
 
-## Unreleased
+## Deprecated
+
+* This package is deprecated. Please check [README.md](README.md#deprecated)
+  for more details.
+
+## 1.22.0-rc.1
+
+Released 2026-Dec-02
 
 ## 1.21.0
 

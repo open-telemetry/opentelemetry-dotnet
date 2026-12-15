@@ -7,6 +7,42 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0
+
+Released 2026-Dec-14
+
+## 1.22.0-rc.2
+
+Released 2026-Dec-14
+
+* The experimental disk retry feature now rechecks directory permissions before
+  reading, leasing, writing or removing stored requests on .NET 10 and later
+  on non-Windows platforms. Leasing or claiming a file checks for an existing
+  destination before renaming and skips the copy fallback on permission errors.
+  ([#8214](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8214))
+
+* On Linux, the experimental disk retry feature now verifies directory
+  ownership on .NET 10 and later when a user namespace can report the same user
+  ID for different owners. The check sets the directory's last access time to
+  its existing value. If that fails, including on a read-only file system, the
+  directory is rejected.
+  ([#8214](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8214))
+
+* With experimental retry enabled, the OTLP/HTTP exporter retries
+  `408 Request Timeout`. In-memory retry honors `Retry-After` for all
+  retryable HTTP status codes.
+  ([#8215](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8215))
+
+* The OTLP/gRPC exporter preserves the gRPC status when a response contains
+  duplicate retry metadata. With experimental retry enabled, it uses
+  `RetryInfo` from trailers-only responses to determine retry eligibility
+  and redacts malformed retry metadata in diagnostic warnings.
+  ([#8215](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8215))
+
+## 1.22.0-rc.1
+
+Released 2026-Dec-02
+
 * **Breaking:** `HttpClient` instances created by the exporter directly no
   longer automatically store cookies set by responses from the endpoint or
   send them with later export requests, except in browser environments where
