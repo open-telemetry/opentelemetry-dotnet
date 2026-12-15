@@ -117,29 +117,12 @@ public class PeriodicExportingMetricReader : BaseExportingMetricReader
     }
 
     /// <inheritdoc />
+    internal override bool OnShutdownFromComposite(int timeoutMilliseconds)
+        => this.OnShutdownCore(timeoutMilliseconds, collectObservableInstruments: false);
+
+    /// <inheritdoc />
     protected override bool OnShutdown(int timeoutMilliseconds)
-    {
-        long? timestamp = timeoutMilliseconds == Timeout.Infinite ? null : Stopwatch.GetTimestamp();
-
-        if (timestamp is { } shutdownStartedAt)
-        {
-            // A collection still in progress only exports until the shutdown timeout elapses
-            Volatile.Write(ref this.exportDeadlineTimestamp, shutdownStartedAt + (timeoutMilliseconds * Stopwatch.Frequency / 1000));
-        }
-
-        var result = this.worker.Shutdown(timeoutMilliseconds);
-
-        // The worker has stopped, or the shutdown timeout has elapsed,
-        // so no more exports are started once the exporter is shut down.
-        Volatile.Write(ref this.exportDeadlineTimestamp, Stopwatch.GetTimestamp());
-
-        if (timestamp is { } startedAt)
-        {
-            timeoutMilliseconds = Stopwatch.Remaining(timeoutMilliseconds, startedAt);
-        }
-
-        return this.exporter.Shutdown(timeoutMilliseconds) && result;
-    }
+        => this.OnShutdownCore(timeoutMilliseconds, collectObservableInstruments: true);
 
     /// <inheritdoc/>
     protected override void Dispose(bool disposing)
@@ -167,6 +150,30 @@ public class PeriodicExportingMetricReader : BaseExportingMetricReader
         }
 
         return count;
+    }
+
+    private bool OnShutdownCore(int timeoutMilliseconds, bool collectObservableInstruments)
+    {
+        long? timestamp = timeoutMilliseconds == Timeout.Infinite ? null : Stopwatch.GetTimestamp();
+
+        if (timestamp is { } shutdownStartedAt)
+        {
+            // A collection still in progress only exports until the shutdown timeout elapses
+            Volatile.Write(ref this.exportDeadlineTimestamp, shutdownStartedAt + (timeoutMilliseconds * Stopwatch.Frequency / 1000));
+        }
+
+        var result = this.worker.Shutdown(timeoutMilliseconds, collectObservableInstruments);
+
+        // The worker has stopped, or the shutdown timeout has elapsed,
+        // so no more exports are started once the exporter is shut down.
+        Volatile.Write(ref this.exportDeadlineTimestamp, Stopwatch.GetTimestamp());
+
+        if (timestamp is { } startedAt)
+        {
+            timeoutMilliseconds = Stopwatch.Remaining(timeoutMilliseconds, startedAt);
+        }
+
+        return this.exporter.Shutdown(timeoutMilliseconds) && result;
     }
 
     private bool ExportMetrics(in Batch<Metric> metrics, int timeoutMilliseconds)

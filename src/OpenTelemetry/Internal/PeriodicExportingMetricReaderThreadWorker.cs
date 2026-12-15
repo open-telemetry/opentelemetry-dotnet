@@ -59,9 +59,9 @@ internal sealed class PeriodicExportingMetricReaderThreadWorker : PeriodicExport
     }
 
     /// <inheritdoc/>
-    public override bool Shutdown(int timeoutMilliseconds)
+    public override bool Shutdown(int timeoutMilliseconds, bool collectObservableInstruments = true)
     {
-        this.RecordShutdownTimeout(timeoutMilliseconds);
+        this.RecordShutdown(timeoutMilliseconds, collectObservableInstruments);
 
         try
         {
@@ -78,7 +78,7 @@ internal sealed class PeriodicExportingMetricReaderThreadWorker : PeriodicExport
             return this.GetShutdownCollectResult();
         }
 
-        return timeoutMilliseconds == 0 || (this.exporterThread.Join(timeoutMilliseconds) && this.GetShutdownCollectResult());
+        return this.exporterThread.Join(timeoutMilliseconds) && this.GetShutdownCollectResult();
     }
 
     /// <inheritdoc/>

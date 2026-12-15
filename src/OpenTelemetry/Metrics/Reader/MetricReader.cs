@@ -62,6 +62,9 @@ public abstract partial class MetricReader : IDisposable
     private Func<Type, AggregationTemporality> temporalityFunc = CumulativeTemporalityPreferenceFunc;
     private int suppressObservableInstrumentsCollection;
     private int shutdownCount;
+    private int shutdownThreadId;
+    private int compositeShutdownThreadId;
+    private bool shutdownCollectionStarted;
     private TaskCompletionSource<bool>? collectionTcs;
     private PendingCollection? nextCollection;
     private BaseProvider? parentProvider;
@@ -102,6 +105,9 @@ public abstract partial class MetricReader : IDisposable
     /// Gets or sets the default histogram aggregation.
     /// </summary>
     internal MetricReaderHistogramAggregation? DefaultHistogramAggregation { get; set; }
+
+    // Test hook invoked after a call to Collect has registered to wait for an in-progress collection.
+    internal Action? WaitingForCollectionInProgress { get; set; }
 
     /// <summary>
     /// Attempts to collect the metrics, blocks the current thread until
@@ -159,6 +165,27 @@ public abstract partial class MetricReader : IDisposable
 
     internal bool CollectFromComposite(int timeoutMilliseconds = Timeout.Infinite)
         => this.Collect(timeoutMilliseconds, collectObservableInstruments: false);
+
+    internal bool CollectForShutdown(int timeoutMilliseconds, bool collectObservableInstruments = true)
+        => this.Collect(timeoutMilliseconds, collectObservableInstruments, isShutdownCollection: true);
+
+    internal bool WaitForCollectionInProgressOnShutdown(int timeoutMilliseconds)
+    {
+        TaskCompletionSource<bool>? collectionInProgress;
+
+        lock (this.newTaskLock)
+        {
+            this.shutdownCollectionStarted = true;
+            collectionInProgress = this.collectionTcs;
+        }
+
+        if (collectionInProgress == null)
+        {
+            return true;
+        }
+
+        return Task.WaitAny([collectionInProgress.Task, this.shutdownTcs.Task], timeoutMilliseconds) == 0;
+    }
 
     internal bool ShutdownFromComposite(int timeoutMilliseconds = Timeout.Infinite)
         => this.Shutdown(timeoutMilliseconds, fromComposite: true);
@@ -242,7 +269,7 @@ public abstract partial class MetricReader : IDisposable
     /// </returns>
     internal virtual bool OnShutdownFromComposite(int timeoutMilliseconds)
     {
-        this.suppressObservableInstrumentsCollection++;
+        Volatile.Write(ref this.compositeShutdownThreadId, Environment.CurrentManagedThreadId);
 
         try
         {
@@ -250,7 +277,7 @@ public abstract partial class MetricReader : IDisposable
         }
         finally
         {
-            this.suppressObservableInstrumentsCollection--;
+            Volatile.Write(ref this.compositeShutdownThreadId, 0);
         }
     }
 
@@ -328,10 +355,7 @@ public abstract partial class MetricReader : IDisposable
             : startedAt + timeoutTicks;
     }
 
-    private static bool CanRunPendingCollection(PendingCollection pending, long? startedAt, long deadlineTimestamp)
-        => startedAt == null || (pending.InfiniteWaiterCount == 0 && deadlineTimestamp >= pending.MaxFiniteDeadline);
-
-    private bool Collect(int timeoutMilliseconds, bool collectObservableInstruments)
+    private bool Collect(int timeoutMilliseconds, bool collectObservableInstruments, bool isShutdownCollection = false)
     {
         Guard.ThrowIfInvalidTimeout(timeoutMilliseconds);
 
@@ -342,40 +366,53 @@ public abstract partial class MetricReader : IDisposable
             return false;
         }
 
+        var currentThreadId = Environment.CurrentManagedThreadId;
+        var isShutdownCaller = isShutdownCollection || Volatile.Read(ref this.shutdownThreadId) == currentThreadId;
+        if (collectObservableInstruments && Volatile.Read(ref this.compositeShutdownThreadId) == currentThreadId)
+        {
+            collectObservableInstruments = false;
+        }
+
         long? startedAt = timeoutMilliseconds == Timeout.Infinite ? null : Stopwatch.GetTimestamp();
         var deadlineTimestamp = startedAt is { } start ? GetDeadlineTimestamp(timeoutMilliseconds, start) : long.MaxValue;
+        var isInfiniteWaiter = startedAt == null;
         var shouldRunCollect = false;
-        var isInfiniteWaiter = false;
+        var previousSucceeded = true;
         TaskCompletionSource<bool>? collectionInProgress;
         PendingCollection? pendingCollection = null;
         TaskCompletionSource<bool> tcs;
 
         lock (this.newTaskLock)
         {
+            if (!isShutdownCaller && (this.shutdownCollectionStarted || this.shutdownTcs.Task.IsCompleted))
+            {
+                return false;
+            }
+
             collectionInProgress = this.collectionTcs;
 
             if (collectionInProgress == null)
             {
                 if (this.nextCollection is { } existingNext &&
-                    !CanRunPendingCollection(existingNext, startedAt, deadlineTimestamp))
+                    (!this.CanStartCollectionLocked(isShutdownCaller) ||
+                     !existingNext.CanRun(startedAt, deadlineTimestamp, isShutdownCaller)))
                 {
-                    // Another call with a longer timeout is waking up to run the pending
-                    // collection; join it rather than running it with our shorter timeout.
+                    // Another call with a longer timeout (or shutdown) is waking up to run the
+                    // pending collection; join it rather than starting it ourselves.
                     pendingCollection = existingNext;
-                    pendingCollection.WaiterCount++;
-                    if (collectObservableInstruments)
-                    {
-                        pendingCollection.ObservableWaiterCount++;
-                    }
-
+                    pendingCollection.RegisterWaiter(collectObservableInstruments, startedAt, deadlineTimestamp);
                     tcs = pendingCollection;
+                }
+                else if (!this.CanStartCollectionLocked(isShutdownCaller))
+                {
+                    return false;
                 }
                 else
                 {
                     // Nothing is in progress, so run a collection now. If calls made during the
                     // previous collection are still waiting for the next one, this is it.
                     shouldRunCollect = true;
-                    tcs = this.StartNextCollection(ref collectObservableInstruments);
+                    tcs = this.StartNextCollectionLocked(ref collectObservableInstruments, isShutdownCaller);
                 }
             }
             else
@@ -386,22 +423,7 @@ public abstract partial class MetricReader : IDisposable
                 // progress has finished. All calls made while the same collection is in
                 // progress are folded into that next collection.
                 pendingCollection = this.nextCollection ??= new PendingCollection();
-                pendingCollection.WaiterCount++;
-                if (collectObservableInstruments)
-                {
-                    pendingCollection.ObservableWaiterCount++;
-                }
-
-                if (startedAt == null)
-                {
-                    pendingCollection.InfiniteWaiterCount++;
-                    isInfiniteWaiter = true;
-                }
-                else if (deadlineTimestamp > pendingCollection.MaxFiniteDeadline)
-                {
-                    pendingCollection.MaxFiniteDeadline = deadlineTimestamp;
-                }
-
+                pendingCollection.RegisterWaiter(collectObservableInstruments, startedAt, deadlineTimestamp);
                 tcs = pendingCollection;
             }
         }
@@ -410,45 +432,48 @@ public abstract partial class MetricReader : IDisposable
         {
             if (collectionInProgress != null)
             {
+                this.WaitingForCollectionInProgress?.Invoke();
+
                 if (Task.WaitAny([collectionInProgress.Task, this.shutdownTcs.Task], RemainingTimeout(timeoutMilliseconds, startedAt)) != 0)
                 {
                     this.AbandonPendingCollection(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
                     return false;
                 }
 
+                // Propagate a failure from the preceding collection so measurements it
+                // snapshotted and failed to export cannot be masked by a subsequent empty export.
+                previousSucceeded = collectionInProgress.Task.GetAwaiter().GetResult();
                 var remainingMilliseconds = RemainingTimeout(timeoutMilliseconds, startedAt);
 
                 lock (this.newTaskLock)
                 {
-                    // The first eligible waiting call to get here runs the next collection,
-                    // unless it has run out of time or the reader has been shut down. A call
-                    // with a shorter timeout yields to a co-waiting caller with a longer timeout.
-                    if (ReferenceEquals(this.nextCollection, pendingCollection) &&
-                        this.collectionTcs == null &&
-                        remainingMilliseconds != 0 &&
-                        !this.shutdownTcs.Task.IsCompleted &&
-                        CanRunPendingCollection(pendingCollection!, startedAt, deadlineTimestamp))
+                    if (ReferenceEquals(this.nextCollection, pendingCollection))
                     {
-                        shouldRunCollect = true;
-                        this.StartNextCollection(ref collectObservableInstruments);
-                    }
-                    else if (ReferenceEquals(this.nextCollection, pendingCollection) &&
-                        (remainingMilliseconds == 0 || this.shutdownTcs.Task.IsCompleted))
-                    {
-                        this.AbandonPendingCollectionLocked(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
-                        return false;
+                        var cannotProceed =
+                            remainingMilliseconds == 0 ||
+                            this.shutdownTcs.Task.IsCompleted ||
+                            (!isShutdownCaller && this.shutdownCollectionStarted);
+
+                        if (cannotProceed)
+                        {
+                            this.AbandonPendingCollectionLocked(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
+                            return false;
+                        }
+
+                        if (this.collectionTcs == null &&
+                            this.CanStartCollectionLocked(isShutdownCaller) &&
+                            pendingCollection!.CanRun(startedAt, deadlineTimestamp, isShutdownCaller))
+                        {
+                            shouldRunCollect = true;
+                            this.StartNextCollectionLocked(ref collectObservableInstruments, isShutdownCaller);
+                        }
                     }
                 }
 
                 if (!shouldRunCollect)
                 {
-                    if (Task.WaitAny([tcs.Task, this.shutdownTcs.Task], remainingMilliseconds) != 0)
-                    {
-                        this.AbandonPendingCollection(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
-                        return false;
-                    }
-
-                    return tcs.Task.GetAwaiter().GetResult();
+                    return this.WaitForPendingCollection(pendingCollection!, remainingMilliseconds, collectObservableInstruments, isInfiniteWaiter)
+                        && previousSucceeded;
                 }
 
                 // Some of the timeout was spent waiting for the collection which was in progress
@@ -456,13 +481,11 @@ public abstract partial class MetricReader : IDisposable
             }
             else
             {
-                if (Task.WaitAny([tcs.Task, this.shutdownTcs.Task], RemainingTimeout(timeoutMilliseconds, startedAt)) != 0)
-                {
-                    this.AbandonPendingCollection(pendingCollection!, collectObservableInstruments, isInfiniteWaiter);
-                    return false;
-                }
-
-                return tcs.Task.GetAwaiter().GetResult();
+                return this.WaitForPendingCollection(
+                    pendingCollection!,
+                    RemainingTimeout(timeoutMilliseconds, startedAt),
+                    collectObservableInstruments,
+                    isInfiniteWaiter);
             }
         }
 
@@ -492,7 +515,8 @@ public abstract partial class MetricReader : IDisposable
             tcs.TrySetResult(result);
         }
 
-        if (result)
+        var overallResult = previousSucceeded && result;
+        if (overallResult)
         {
             OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect succeeded.");
         }
@@ -501,7 +525,7 @@ public abstract partial class MetricReader : IDisposable
             OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect failed.");
         }
 
-        return result;
+        return overallResult;
     }
 
     private bool Shutdown(int timeoutMilliseconds, bool fromComposite)
@@ -516,6 +540,7 @@ public abstract partial class MetricReader : IDisposable
         }
 
         var result = false;
+        Volatile.Write(ref this.shutdownThreadId, Environment.CurrentManagedThreadId);
         try
         {
             result = fromComposite
@@ -526,8 +551,11 @@ public abstract partial class MetricReader : IDisposable
         {
             OpenTelemetrySdkEventSource.Log.MetricReaderException(nameof(this.Shutdown), ex);
         }
-
-        this.shutdownTcs.TrySetResult(result);
+        finally
+        {
+            Volatile.Write(ref this.shutdownThreadId, 0);
+            this.shutdownTcs.TrySetResult(result);
+        }
 
         if (result)
         {
@@ -541,14 +569,23 @@ public abstract partial class MetricReader : IDisposable
         return result;
     }
 
+    // Must be called under lock (this.newTaskLock).
+    private bool CanStartCollectionLocked(bool isShutdownCaller)
+        => isShutdownCaller || Volatile.Read(ref this.shutdownCount) == 0;
+
     // Must be called under lock (this.newTaskLock) when no collection is in progress.
-    private TaskCompletionSource<bool> StartNextCollection(ref bool collectObservableInstruments)
+    private TaskCompletionSource<bool> StartNextCollectionLocked(ref bool collectObservableInstruments, bool isShutdownCaller)
     {
+        if (isShutdownCaller)
+        {
+            this.shutdownCollectionStarted = true;
+        }
+
         TaskCompletionSource<bool> tcs;
 
         if (this.nextCollection is { } pending)
         {
-            collectObservableInstruments |= pending.ObservableWaiterCount > 0;
+            collectObservableInstruments |= pending.RequiresObservableInstruments;
             this.nextCollection = null;
             tcs = pending;
         }
@@ -561,6 +598,21 @@ public abstract partial class MetricReader : IDisposable
         return tcs;
     }
 
+    private bool WaitForPendingCollection(
+        PendingCollection pending,
+        int waitTimeoutMilliseconds,
+        bool collectObservableInstruments,
+        bool isInfiniteWaiter)
+    {
+        if (Task.WaitAny([pending.Task, this.shutdownTcs.Task], waitTimeoutMilliseconds) != 0)
+        {
+            this.AbandonPendingCollection(pending, collectObservableInstruments, isInfiniteWaiter);
+            return false;
+        }
+
+        return pending.Task.GetAwaiter().GetResult();
+    }
+
     private void AbandonPendingCollection(PendingCollection pending, bool collectObservableInstruments, bool isInfiniteWaiter)
     {
         lock (this.newTaskLock)
@@ -571,18 +623,9 @@ public abstract partial class MetricReader : IDisposable
 
     private void AbandonPendingCollectionLocked(PendingCollection pending, bool collectObservableInstruments, bool isInfiniteWaiter)
     {
-        pending.WaiterCount--;
-        if (collectObservableInstruments)
-        {
-            pending.ObservableWaiterCount--;
-        }
+        pending.UnregisterWaiter(collectObservableInstruments, isInfiniteWaiter);
 
-        if (isInfiniteWaiter)
-        {
-            pending.InfiniteWaiterCount--;
-        }
-
-        if (pending.WaiterCount == 0 && ReferenceEquals(this.nextCollection, pending))
+        if (!pending.HasWaiters && ReferenceEquals(this.nextCollection, pending))
         {
             this.nextCollection = null;
         }
@@ -622,12 +665,50 @@ public abstract partial class MetricReader : IDisposable
 
     private sealed class PendingCollection : TaskCompletionSource<bool>
     {
-        public int WaiterCount { get; set; }
+        private int waiterCount;
+        private int observableWaiterCount;
+        private int infiniteWaiterCount;
+        private long maxFiniteDeadline = long.MinValue;
 
-        public int ObservableWaiterCount { get; set; }
+        public bool HasWaiters => this.waiterCount > 0;
 
-        public int InfiniteWaiterCount { get; set; }
+        public bool RequiresObservableInstruments => this.observableWaiterCount > 0;
 
-        public long MaxFiniteDeadline { get; set; } = long.MinValue;
+        public void RegisterWaiter(bool collectObservableInstruments, long? startedAt, long deadlineTimestamp)
+        {
+            this.waiterCount++;
+            if (collectObservableInstruments)
+            {
+                this.observableWaiterCount++;
+            }
+
+            if (startedAt == null)
+            {
+                this.infiniteWaiterCount++;
+            }
+            else if (deadlineTimestamp > this.maxFiniteDeadline)
+            {
+                this.maxFiniteDeadline = deadlineTimestamp;
+            }
+        }
+
+        public void UnregisterWaiter(bool collectObservableInstruments, bool isInfiniteWaiter)
+        {
+            this.waiterCount--;
+            if (collectObservableInstruments)
+            {
+                this.observableWaiterCount--;
+            }
+
+            if (isInfiniteWaiter)
+            {
+                this.infiniteWaiterCount--;
+            }
+        }
+
+        public bool CanRun(long? startedAt, long deadlineTimestamp, bool isShutdownCaller)
+            => isShutdownCaller ||
+               startedAt == null ||
+               (this.infiniteWaiterCount == 0 && deadlineTimestamp >= this.maxFiniteDeadline);
     }
 }

@@ -11,7 +11,10 @@ Notes](../../RELEASENOTES.md).
   recorded before the call when another collection (for example a periodic
   export or a concurrent `ForceFlush()`) was already in progress. Such a call
   now waits for that collection and is answered by the next one. Also fixed
-  `PeriodicExportingMetricReader.Shutdown()` ignoring a failed final export and
+  zero-timeout `Collect()`/`ForceFlush()` calls snapshotting and discarding
+  delta measurements, push `Collect()`/`ForceFlush()` calls on pull-only
+  readers blocking on active pull scrapes instead of failing immediately, and
+  `PeriodicExportingMetricReader.Shutdown()` ignoring a failed final export or
   counting wait time against its per-export timeout.
   ([#8248](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8248))
 

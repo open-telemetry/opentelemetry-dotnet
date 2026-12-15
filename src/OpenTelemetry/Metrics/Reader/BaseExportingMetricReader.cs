@@ -140,7 +140,18 @@ public class BaseExportingMetricReader : MetricReader
     {
         long? timestamp = timeoutMilliseconds == Timeout.Infinite ? null : Stopwatch.GetTimestamp();
 
-        var result = this.Collect(timeoutMilliseconds);
+        bool result;
+        if (this.CanCollect())
+        {
+            result = this.Collect(timeoutMilliseconds);
+        }
+        else
+        {
+            // Pull-only readers do not start a push collection on shutdown, but must
+            // still drain any active pull export before shutting down the exporter.
+            this.WaitForCollectionInProgressOnShutdown(timeoutMilliseconds);
+            result = false;
+        }
 
         if (timestamp is { } startedAt)
         {

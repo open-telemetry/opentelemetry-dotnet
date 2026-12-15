@@ -14,6 +14,7 @@ internal abstract class PeriodicExportingMetricReaderWorker : IDisposable
     private int shutdownRequested;
     private int shutdownTimeoutMilliseconds = Timeout.Infinite;
     private long shutdownStartedAt;
+    private bool shutdownCollectObservableInstruments = true;
     private bool shutdownCollectResult;
 
     /// <summary>
@@ -80,8 +81,9 @@ internal abstract class PeriodicExportingMetricReaderWorker : IDisposable
     /// Initiates shutdown and waits for completion.
     /// </summary>
     /// <param name="timeoutMilliseconds">The timeout in milliseconds.</param>
+    /// <param name="collectObservableInstruments">Whether the final shutdown collection should invoke observable instrument callbacks.</param>
     /// <returns>True if the shutdown completed within the timeout; otherwise, false.</returns>
-    public abstract bool Shutdown(int timeoutMilliseconds);
+    public abstract bool Shutdown(int timeoutMilliseconds, bool collectObservableInstruments = true);
 
     /// <summary>
     /// Disposes of the worker and its resources.
@@ -101,15 +103,17 @@ internal abstract class PeriodicExportingMetricReaderWorker : IDisposable
     }
 
     /// <summary>
-    /// Records the timeout of the first <see cref="Shutdown"/> call so that the
+    /// Records the parameters of the first <see cref="Shutdown"/> call so that the
     /// worker's final shutdown collection uses the shutdown budget rather than
     /// the periodic export timeout while waiting for an in-progress collection.
     /// </summary>
     /// <param name="timeoutMilliseconds">The shutdown timeout in milliseconds.</param>
-    protected void RecordShutdownTimeout(int timeoutMilliseconds)
+    /// <param name="collectObservableInstruments">Whether the final shutdown collection should invoke observable instrument callbacks.</param>
+    protected void RecordShutdown(int timeoutMilliseconds, bool collectObservableInstruments)
     {
         if (Interlocked.CompareExchange(ref this.shutdownRequested, 1, 0) == 0)
         {
+            Volatile.Write(ref this.shutdownCollectObservableInstruments, collectObservableInstruments);
             if (timeoutMilliseconds != Timeout.Infinite)
             {
                 Volatile.Write(ref this.shutdownStartedAt, Stopwatch.GetTimestamp());
@@ -130,7 +134,8 @@ internal abstract class PeriodicExportingMetricReaderWorker : IDisposable
             timeoutMilliseconds = Stopwatch.Remaining(timeoutMilliseconds, Volatile.Read(ref this.shutdownStartedAt));
         }
 
-        var result = this.MetricReader.Collect(timeoutMilliseconds);
+        var collectObservableInstruments = Volatile.Read(ref this.shutdownCollectObservableInstruments);
+        var result = this.MetricReader.CollectForShutdown(timeoutMilliseconds, collectObservableInstruments);
         Volatile.Write(ref this.shutdownCollectResult, result);
     }
 
