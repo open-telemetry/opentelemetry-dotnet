@@ -7,6 +7,14 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0
+
+Released 2026-Dec-14
+
+## 1.22.0-rc.2
+
+Released 2026-Dec-14
+
 * The experimental disk retry feature now rechecks directory permissions before
   reading, leasing, writing or removing stored requests on .NET 10 and later
   on non-Windows platforms. Leasing or claiming a file checks for an existing
