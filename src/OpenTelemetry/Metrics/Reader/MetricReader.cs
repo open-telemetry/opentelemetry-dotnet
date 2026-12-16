@@ -120,10 +120,10 @@ public abstract partial class MetricReader : IDisposable
     /// Thrown when the <c>timeoutMilliseconds</c> is smaller than -1.
     /// </exception>
     /// <remarks>
-    /// This function guarantees thread-safety. If multiple calls occurred
-    /// simultaneously, they might get folded and result in less calls to
-    /// the <c>OnCollect</c> callback for improved performance, as long as
-    /// the semantic can be preserved.
+    /// This function guarantees thread-safety. If a collection is already in
+    /// progress when this function is called, it waits for that collection to
+    /// complete and then runs a new one, so the result includes measurements
+    /// recorded before the call.
     /// </remarks>
     public bool Collect(int timeoutMilliseconds = Timeout.Infinite)
         => this.Collect(timeoutMilliseconds, collectObservableInstruments: true);
@@ -316,27 +316,47 @@ public abstract partial class MetricReader : IDisposable
         Guard.ThrowIfInvalidTimeout(timeoutMilliseconds);
 
         OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect method called.");
-        var shouldRunCollect = false;
-        var tcs = this.collectionTcs;
+        var startedAt = timeoutMilliseconds == Timeout.Infinite ? 0L : Stopwatch.GetTimestamp();
+        var waited = false;
+        TaskCompletionSource<bool> tcs;
 
-        if (tcs == null)
+        while (true)
         {
+            TaskCompletionSource<bool>? collectionInProgress;
+
             lock (this.newTaskLock)
             {
-                tcs = this.collectionTcs;
+                collectionInProgress = this.collectionTcs;
 
-                if (tcs == null)
+                if (collectionInProgress == null)
                 {
-                    shouldRunCollect = true;
                     tcs = new TaskCompletionSource<bool>();
                     this.collectionTcs = tcs;
+                    break;
                 }
             }
+
+            // The collection in progress may have taken its snapshot before this call was made,
+            // so its result cannot be used for this call. Wait for it to finish and then run a
+            // new collection.
+            OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect waiting for the collection in progress to finish.");
+
+            var remainingMilliseconds = timeoutMilliseconds == Timeout.Infinite
+                ? Timeout.Infinite
+                : Stopwatch.Remaining(timeoutMilliseconds, startedAt);
+
+            if (remainingMilliseconds == 0 ||
+                Task.WaitAny([collectionInProgress.Task, this.shutdownTcs.Task], remainingMilliseconds) != 0)
+            {
+                return false;
+            }
+
+            waited = true;
         }
 
-        if (!shouldRunCollect)
+        if (waited && timeoutMilliseconds != Timeout.Infinite)
         {
-            return Task.WaitAny([tcs.Task, this.shutdownTcs.Task], timeoutMilliseconds) == 0 && tcs.Task.GetAwaiter().GetResult();
+            timeoutMilliseconds = Stopwatch.Remaining(timeoutMilliseconds, startedAt);
         }
 
         var result = false;
