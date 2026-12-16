@@ -38,7 +38,7 @@ internal static class SamplerFactory
         if (options.Type is string samplerType && !string.IsNullOrWhiteSpace(samplerType))
         {
 #pragma warning disable CA1308 // Normalize strings to uppercase
-            var normalizedType = samplerType.Trim().ToLowerInvariant();
+            var normalizedType = samplerType.ToLowerInvariant();
 #pragma warning restore CA1308 // Normalize strings to uppercase
 
             sampler = normalizedType switch

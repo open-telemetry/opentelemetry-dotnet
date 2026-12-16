@@ -27,7 +27,7 @@ public sealed class SamplerOptions
     /// Initializes a new instance of the <see cref="SamplerOptions"/> class.
     /// </summary>
     public SamplerOptions()
-        : this(new ConfigurationBuilder().AddEnvironmentVariables().Build())
+        : this(EnvironmentVariablesConfiguration.Create())
     {
     }
 

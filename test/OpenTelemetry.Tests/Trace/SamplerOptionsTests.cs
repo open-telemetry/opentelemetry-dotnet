@@ -215,34 +215,22 @@ public sealed class SamplerOptionsTests
             e => e.EventId == TracesSamplerConfigInvalidEventId);
     }
 
+    // A sampler type is matched without trimming, so a padded value is not recognized.
     [Theory]
-    [InlineData(" always_off ", "AlwaysOffSampler")]
-    [InlineData("	parentbased_always_off	", "ParentBased{AlwaysOffSampler}")]
-    public void PaddedSamplerType_TrimmedBeforeMatching(string samplerType, string expectedDescription)
+    [InlineData(" always_off ")]
+    [InlineData("\tparentbased_always_off\t")]
+    [InlineData(" traceidratio ")]
+    public void PaddedSamplerType_LogsAndUsesDefault(string samplerType)
     {
         using var eventListener = new TestEventListener(OpenTelemetrySdkEventSource.Log);
 
         using var tracerProvider = BuildTracerProvider(
-            configuration: BuildConfiguration((SamplerOptions.TracesSamplerConfigKey, samplerType)));
+            configuration: BuildConfiguration(
+                (SamplerOptions.TracesSamplerConfigKey, samplerType),
+                (SamplerOptions.TracesSamplerArgConfigKey, "0.25")));
 
-        Assert.Equal(expectedDescription, tracerProvider.Sampler.Description);
-        Assert.DoesNotContain(
-            eventListener.Messages,
-            e => e.EventId == TracesSamplerConfigInvalidEventId);
-    }
-
-    [Fact]
-    public void PaddedRatioSamplerType_AppliesConfiguredArgument()
-    {
-        var configuration = BuildConfiguration(
-            (SamplerOptions.TracesSamplerConfigKey, " traceidratio "),
-            (SamplerOptions.TracesSamplerArgConfigKey, "0.25"));
-
-        Assert.Equal(0.25, new SamplerOptions(configuration).TraceIdRatio);
-
-        using var tracerProvider = BuildTracerProvider(configuration);
-
-        Assert.Equal("TraceIdRatioBasedSampler{0.250000}", tracerProvider.Sampler.Description);
+        Assert.Equal("ParentBased{AlwaysOnSampler}", tracerProvider.Sampler.Description);
+        AssertPayload(eventListener, TracesSamplerConfigInvalidEventId, samplerType);
     }
 
     [Fact]
