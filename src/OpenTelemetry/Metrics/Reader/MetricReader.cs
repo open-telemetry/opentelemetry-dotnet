@@ -316,13 +316,13 @@ public abstract partial class MetricReader : IDisposable
     {
         Guard.ThrowIfInvalidTimeout(timeoutMilliseconds);
 
+        // A collection which runs while this call waits may take a snapshot of measurements
+        // recorded before the call, so if any collection fails before this call's own collection
+        // completes, the call fails too.
+        var failedCollectionCountAtStart = Volatile.Read(ref this.failedCollectionCount);
+
         OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect method called.");
         var startedAt = timeoutMilliseconds == Timeout.Infinite ? 0L : Stopwatch.GetTimestamp();
-
-        // A collection which runs while this call waits may take a snapshot of measurements
-        // recorded before the call, so if any collection fails before this call completes, the
-        // call fails too.
-        var failedCollectionCountAtStart = Volatile.Read(ref this.failedCollectionCount);
         var waited = false;
         TaskCompletionSource<bool> tcs;
 
@@ -373,6 +373,7 @@ public abstract partial class MetricReader : IDisposable
         }
 
         var result = false;
+        bool collectionFailed;
         try
         {
             lock (this.onCollectLock)
@@ -393,6 +394,10 @@ public abstract partial class MetricReader : IDisposable
                 Interlocked.Increment(ref this.failedCollectionCount);
             }
 
+            // Read while this call still holds the slot, so that collections run after this one
+            // cannot affect its result.
+            collectionFailed = Volatile.Read(ref this.failedCollectionCount) != failedCollectionCountAtStart;
+
             // Free the slot before waking the calls waiting for this collection, so that they
             // can start the next collection rather than find this one still in progress.
             lock (this.newTaskLock)
@@ -406,7 +411,7 @@ public abstract partial class MetricReader : IDisposable
             tcs.TrySetResult(result);
         }
 
-        result = result && Volatile.Read(ref this.failedCollectionCount) == failedCollectionCountAtStart;
+        result = !collectionFailed;
 
         if (result)
         {
