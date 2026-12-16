@@ -44,12 +44,22 @@ public class FileBlob : PersistentBlob
     {
         try
         {
+            // The directory is verified before blobs are listed, but it could have been replaced by another user since
+            // then, so nothing is read from a directory that can no longer be trusted.
+            if (this.isDirectoryTrusted?.Invoke() == false)
+            {
+                buffer = null;
+                return false;
+            }
+
             buffer = PersistentStorageHelper.ReadAllBytes(this.FullPath, this.directorySizeTracker?.MaxSizeInBytes ?? int.MaxValue);
 
-            // The directory is verified before blobs are listed, but it could have been replaced by another user since
-            // then. A directory that is owned by the current user cannot be put back in its place once it has been
-            // removed, so verifying it again after the content was read means that content from a replacement is discarded.
-            if (this.isDirectoryTrusted?.Invoke() == false)
+            // The directory is verified again after the content was read, as it could have been replaced while the file
+            // was being opened. The check judges whatever is at the path of the directory when it is made, which could be
+            // a directory that has since been created in place of the one the content was read from, so the blob must
+            // also still exist. A blob that has been moved or removed in the meantime, such as one whose lease was
+            // released by the storage maintenance, is not read.
+            if (this.isDirectoryTrusted is { } isDirectoryTrusted && (!isDirectoryTrusted() || !File.Exists(this.FullPath)))
             {
                 buffer = null;
                 return false;
@@ -81,6 +91,12 @@ public class FileBlob : PersistentBlob
             PersistentStorageEventSource.Log.CouldNotWriteFileBlob(
                 this.FullPath,
                 new IOException($"The content of {buffer.Length} bytes is larger than the maximum size of the storage of {tracker.MaxSizeInBytes} bytes."));
+            return false;
+        }
+
+        // Nothing is written to, or replaced in, a directory that can no longer be trusted
+        if (this.isDirectoryTrusted?.Invoke() == false)
+        {
             return false;
         }
 
@@ -136,12 +152,20 @@ public class FileBlob : PersistentBlob
 
     protected override bool OnTryLease(int leasePeriodMilliseconds)
     {
+        // The directory is verified before blobs are listed, but it could have been replaced by another user since then,
+        // so the blob is only leased if the directory can still be trusted. Otherwise, a file that has been put in place
+        // of the blob, such as a symbolic link to a file elsewhere, could be acted upon.
+        if (this.isDirectoryTrusted?.Invoke() == false)
+        {
+            return false;
+        }
+
         var leaseTimestamp = DateTime.UtcNow + TimeSpan.FromMilliseconds(leasePeriodMilliseconds);
         var path = PersistentStorageHelper.RemoveLeases(this.FullPath) + $"@{PersistentStorageHelper.FormatTimestamp(leaseTimestamp)}.lock";
 
         try
         {
-            File.Move(this.FullPath, path);
+            PersistentStorageHelper.RenameFile(this.FullPath, path);
         }
         catch (Exception ex)
         {
@@ -156,6 +180,12 @@ public class FileBlob : PersistentBlob
 
     protected override bool OnTryDelete()
     {
+        // As when the blob is leased, nothing is claimed or removed from a directory that can no longer be trusted
+        if (this.isDirectoryTrusted?.Invoke() == false)
+        {
+            return false;
+        }
+
         try
         {
             // If the lease has expired and the blob has been released by the storage maintenance, it is no longer

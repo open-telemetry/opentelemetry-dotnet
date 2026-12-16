@@ -14,10 +14,12 @@ namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Transmissi
 
 public class OtlpExporterPersistentStorageTransmissionHandlerTests
 {
-    [Fact]
-    public void TrySubmitRequest_FailurePersistsOnlyContentLength()
+    [Theory]
+    [InlineData(HttpStatusCode.RequestTimeout)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    public void TrySubmitRequest_FailurePersistsOnlyContentLength(HttpStatusCode statusCode)
     {
-        var exportClient = new FailingExportClient();
+        var exportClient = new FailingExportClient(statusCode);
         var persistentBlobProvider = new CapturingBlobProvider();
 
         using var transmissionHandler = new OtlpExporterPersistentStorageTransmissionHandler(persistentBlobProvider, exportClient, timeoutMilliseconds: 10_000);

@@ -18,6 +18,6 @@ jobs:
     permissions:
       contents: read
       security-events: write # for zizmor to upload SARIF results
-    uses: open-telemetry/shared-workflows/.github/workflows/zizmor.yml@38321f3f264e820a68c4d8dc4bb207638626bc54 # v0.27.0
+    uses: open-telemetry/shared-workflows/.github/workflows/zizmor.yml@e08215a06572ffdd2d30a22f3a8117f863698371 # v0.28.0
     with:
       persona: pedantic

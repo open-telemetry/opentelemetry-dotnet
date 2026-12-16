@@ -501,6 +501,7 @@ static OpenTelemetry.Resources.ResourceBuilderExtensions.AddService(this OpenTel
 static OpenTelemetry.Resources.ResourceBuilderExtensions.AddTelemetrySdk(this OpenTelemetry.Resources.ResourceBuilder! resourceBuilder) -> OpenTelemetry.Resources.ResourceBuilder!
 static OpenTelemetry.Sdk.CreateMeterProviderBuilder() -> OpenTelemetry.Metrics.MeterProviderBuilder!
 static OpenTelemetry.Sdk.CreateTracerProviderBuilder() -> OpenTelemetry.Trace.TracerProviderBuilder!
+static OpenTelemetry.Sdk.DefaultTextMapPropagator.get -> OpenTelemetry.Context.Propagation.TextMapPropagator!
 static OpenTelemetry.Sdk.SetDefaultTextMapPropagator(OpenTelemetry.Context.Propagation.TextMapPropagator! textMapPropagator) -> void
 static OpenTelemetry.Sdk.SuppressInstrumentation.get -> bool
 static OpenTelemetry.SelfDiagnostics.SelfDiagnosticsOptions.GetDefaultLogDirectory() -> string?

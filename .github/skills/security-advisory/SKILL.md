@@ -1,6 +1,6 @@
 ---
 name: security-advisory
-description: Investigate, triage and fix GitHub Security Advisories (GHSAs) and security scanner findings (for example from Anthropic's oss-scanner) in this repsoitory without accidentally disclosing them. Use when given a GHSA URL or ID, an ANT-*-* finding ID, or a scanner report, or when asked whether something is a real vulnerability, whether it needs private disclosure, or how to land a security fix.
+description: Investigate, triage and fix GitHub Security Advisories (GHSAs) and security scanner findings (for example from Anthropic's oss-scanner) in this repository without accidentally disclosing them. Use when given a GHSA URL or ID, an ANT-*-* finding ID, or a scanner report, or when asked whether something is a real vulnerability, whether it needs private disclosure, or how to land a security fix.
 ---
 
 # Security Advisory Handling
@@ -139,7 +139,8 @@ Write down the answer to each one, with evidence:
    (see [Reproducing](#reproducing)).
 6. **Severity.** Propose a CVSS v4.0 vector with a rationale per Base metric,
    and say how confident you are. The scanner's own severity is an input, not a
-   conclusion.
+   conclusion. **Always** compute the CVSS v4.0 vector's score and use to inform
+   triage of any reported findings.
 
 ### Reproducing
 

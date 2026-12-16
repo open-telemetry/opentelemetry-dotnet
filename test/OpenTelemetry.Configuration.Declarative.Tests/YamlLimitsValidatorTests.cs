@@ -69,7 +69,7 @@ public sealed class YamlLimitsValidatorTests
             new Parser(reader),
             YamlLimitsValidator.MaximumDepth + 2);
         var parser = new YamlDocumentTrackingParser(innerParser);
-        var stream = new YamlStream();
+        var stream = new YamlStream { MaxDepth = YamlLimitsValidator.MaximumYamlStreamDepth };
 
         AssertDepthExceeded(() => stream.Load(parser));
 

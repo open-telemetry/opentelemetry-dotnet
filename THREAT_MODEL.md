@@ -50,8 +50,6 @@ Additional context specific to this project can be found in the sections below.
     exporter, primarily used for local development.
   - OpenTelemetry.Exporter.InMemory - contains the implementation of an
     in-memory exporter used for testing.
-  - OpenTelemetry.Exporter.Zipkin - contains the implementation of the Zipkin
-    exporter, which is on the path to being deprecated.
   - OpenTelemetry.Shims.OpenTracing - contains shims for compatibility with
     older versions of OpenTracing APIs, which is on the path to being deprecated.
 
