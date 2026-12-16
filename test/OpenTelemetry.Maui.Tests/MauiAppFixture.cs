@@ -76,11 +76,23 @@ public sealed class MauiAppFixture : IAsyncLifetime
         // Run the on-device instrumentation synchronously. It executes the tests via
         // Microsoft.Testing.Platform in the running MAUI app, which export OTLP to
         // the collector.
-        var (runExitCode, runOutput) = RunProcess(
-            "adb",
-            ["shell", "am", "instrument", "-w", InstrumentationComponent],
-            repoRoot,
-            InstrumentationTimeout);
+        int runExitCode;
+        string runOutput;
+
+        try
+        {
+            (runExitCode, runOutput) = RunProcess(
+                "adb",
+                ["shell", "am", "instrument", "-w", InstrumentationComponent],
+                repoRoot,
+                InstrumentationTimeout);
+        }
+        catch (InvalidOperationException ex)
+        {
+            // The instrumentation did not finish in time, so report it as a failure
+            // (rather than throwing) so that the logcat is collected to show why.
+            (runExitCode, runOutput) = (-1, ex.Message);
+        }
 
         // 'am instrument' exits 0 even when tests fail; success is signalled by the
         // instrumentation result: Result.Ok (INSTRUMENTATION_CODE: -1) with failed=0.

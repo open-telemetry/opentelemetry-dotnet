@@ -432,23 +432,29 @@ public sealed class AppleAppFixture : IAsyncLifetime
 
         var installExitCode = 0;
 
-        for (var attempt = 1; attempt <= MaxInstallAttempts; attempt++)
+        for (var attempt = 1; ; attempt++)
         {
             try
             {
                 (installExitCode, _, _) = this.Run("xcrun", ["simctl", "install", simulator, appBundle], repoRoot, SimulatorInstallTimeout);
-                break;
+
+                if (installExitCode == 0 || attempt == MaxInstallAttempts)
+                {
+                    break;
+                }
+
+                this.log.AppendLine(CultureInfo.InvariantCulture, $"'simctl install' failed with exit code {installExitCode}. Rebooting the simulator and retrying the install.");
             }
             catch (TimeoutException ex) when (attempt < MaxInstallAttempts)
             {
                 this.log.AppendLine(ex.Message).AppendLine("Rebooting the simulator and retrying the install.");
+            }
 
-                this.Run("xcrun", ["simctl", "shutdown", simulator], repoRoot, SimulatorCommandTimeout);
+            this.Run("xcrun", ["simctl", "shutdown", simulator], repoRoot, SimulatorCommandTimeout);
 
-                if (!this.TryBootSimulator(simulator, repoRoot))
-                {
-                    return;
-                }
+            if (!this.TryBootSimulator(simulator, repoRoot))
+            {
+                return;
             }
         }
 
