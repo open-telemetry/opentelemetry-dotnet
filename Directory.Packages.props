@@ -23,7 +23,7 @@
     Version overrides for .NET Standard to target the lowest supported version.
     See https://github.com/open-telemetry/opentelemetry-dotnet/issues/8236 for more details.
   -->
-  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+  <ItemGroup Condition="'$([MSBuild]::GetTargetFrameworkIdentifier(`$(TargetFramework)`))' == '.NETStandard'">
     <PackageVersion Update="Microsoft.Extensions.Configuration" Version="[10.0.0,)" />
     <PackageVersion Update="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="[10.0.0,)" />
     <PackageVersion Update="Microsoft.Extensions.DependencyInjection.Abstractions" Version="[10.0.0,)" />

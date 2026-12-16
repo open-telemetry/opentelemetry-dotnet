@@ -126,7 +126,7 @@ public static class OpenTelemetryBuilderSdkExtensions
 #pragma warning disable CA1062 // Validate arguments of public methods - needed for netstandard2.1
         var tracerProviderBuilder = new TracerProviderBuilderBase(builder.Services);
 
-#if NET11_0_OR_GREATER
+#if NET11_0_OR_GREATER || NETFRAMEWORK
         OpenTelemetryTracingListener.RegisterTracingListener(builder.Services);
 #endif
 
