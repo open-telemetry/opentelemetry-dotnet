@@ -35,7 +35,7 @@
     <PackageReference Include="Microsoft.Testing.Platform" />
     <PackageReference Include="xunit.v3.mtp-v2" />
     <!--
-      System.Text.Json is an indirect reference through Microsoft.Testing.Extensions.CodeCoverage and Coyote which flags
+      System.Text.Json is an indirect reference through Microsoft.Testing.Extensions.CodeCoverage which flags
       the GitHub Security Advisories.
 
       Remove this referenve or move to test\Directory.Build.targets if new versions of packages are released.
