@@ -60,7 +60,7 @@ Release details: [1.22.0](https://github.com/open-telemetry/opentelemetry-dotnet
 Release details: [1.21.0](https://github.com/open-telemetry/opentelemetry-dotnet/releases/tag/core-1.21.0)
 
 * **Breaking change** Dropped support for `net8.0` and `net9.0`. The supported
-  .NET targets are now `net10.0`, `net11.0`, `net47` and `netstandard2.0`.
+  .NET targets are now `net10.0`, `net11.0`, `net462` and `netstandard2.0`.
 * Added support for .NET 11.0, including enabling `ActivitySource`s from
   configuration using the `Microsoft.Extensions.Diagnostics` tracing APIs
   (for example, `services.AddTracing(b => b.AddConfiguration(section))`).
