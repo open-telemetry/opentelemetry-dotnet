@@ -1,6 +1,9 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+#if NET
+using System.Collections.Frozen;
+#endif
 using Microsoft.Extensions.Configuration;
 
 namespace OpenTelemetry.Configuration.Declarative;
@@ -18,20 +21,45 @@ internal static class StrictModeKeyScope
     internal const string SelfDiagnosticsSectionPath = "OpenTelemetry:SelfDiagnostics";
 
     /// <summary>
+    /// The configuration paths the SDK binds into options. Each is masked as a whole path: the key
+    /// equals the path or sits beneath it, so settings applications define elsewhere under
+    /// <c>OpenTelemetry</c> stay visible. Only paths the SDK currently binds are listed.
+    /// </summary>
+#if NET
+    private static readonly FrozenSet<string> ReservedSectionPaths = FrozenSet.ToFrozenSet(
+        ["OpenTelemetry:Exporters:Console", SelfDiagnosticsSectionPath],
+        StringComparer.OrdinalIgnoreCase);
+#else
+    private static readonly HashSet<string> ReservedSectionPaths = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OpenTelemetry:Exporters:Console",
+        SelfDiagnosticsSectionPath,
+    };
+#endif
+
+    /// <summary>
     /// Determines whether <paramref name="key"/> is an OTel setting that strict mode owns.
     /// </summary>
     /// <param name="key">The configuration key, as seen by <see cref="IConfigurationProvider"/>.</param>
     /// <returns>
-    /// <see langword="true"/> when the key's first segment is an <c>OTEL_</c> environment variable
-    /// other than <c>OTEL_CONFIG_FILE</c> and the <c>OTEL_DOTNET_</c> variables the document cannot
-    /// state, or when the key is the <c>OpenTelemetry:SelfDiagnostics</c> section or within it.
+    /// <see langword="true"/> when the key is a reserved SDK section path or beneath one, or when
+    /// its first segment is an <c>OTEL_</c> environment variable other than <c>OTEL_CONFIG_FILE</c>
+    /// and the <c>OTEL_DOTNET_</c> variables the document cannot state.
     /// </returns>
     internal static bool IsInScope(string key)
     {
+        foreach (var path in ReservedSectionPaths)
+        {
+            if (IsPathOrDescendant(key, path))
+            {
+                return true;
+            }
+        }
+
         var separatorIndex = key.IndexOf(ConfigurationPath.KeyDelimiter, StringComparison.Ordinal);
         var segment = key.AsSpan(0, separatorIndex < 0 ? key.Length : separatorIndex);
 
-        return IsOwnedEnvironmentVariable(segment) || IsInSelfDiagnosticsSection(key);
+        return IsOwnedEnvironmentVariable(segment);
     }
 
     private static bool IsOwnedEnvironmentVariable(ReadOnlySpan<char> name)
@@ -51,8 +79,7 @@ internal static class StrictModeKeyScope
         return !name.Equals(OtelEnvironmentVariables.ConfigFile, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsInSelfDiagnosticsSection(string key) =>
-        key.StartsWith(SelfDiagnosticsSectionPath, StringComparison.OrdinalIgnoreCase)
-        && (key.Length == SelfDiagnosticsSectionPath.Length
-            || key[SelfDiagnosticsSectionPath.Length] == ConfigurationPath.KeyDelimiter[0]);
+    private static bool IsPathOrDescendant(string key, string path) =>
+        key.StartsWith(path, StringComparison.OrdinalIgnoreCase) &&
+        (key.Length == path.Length || key[path.Length] == ':');
 }

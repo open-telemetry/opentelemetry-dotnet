@@ -91,6 +91,11 @@ Notes](../../RELEASENOTES.md).
   Truncates diagnostic paths to 1,024 characters.
   ([#8191](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8191))
 
+* Strict mode now also masks the `OpenTelemetry:Exporters:Console` configuration
+  section, which the Console exporter binds into its options. Other keys under
+  `OpenTelemetry` remain visible.
+  ([#7880](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7880))
+
 * Adds the `dotnet/development.self_diagnostics` section, which turns on the
   SDK's self-diagnostics outputs (standard output, standard error and rolling
   log files) and sets the log file size limit, retention and environment

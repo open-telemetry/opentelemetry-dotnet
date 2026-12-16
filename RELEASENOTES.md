@@ -4,6 +4,57 @@ This file contains highlights and announcements covering all components.
 For more details see `CHANGELOG.md` files maintained in the root source
 directory of each individual package.
 
+## 1.22.0
+
+Release details: [1.22.0](https://github.com/open-telemetry/opentelemetry-dotnet/releases/tag/core-1.22.0)
+
+* **Breaking change** The deprecated `OpenTelemetry.Exporter.Zipkin` package
+  has been removed from the core release set. Use `AddOtlpExporter()` from
+  `OpenTelemetry.Exporter.OpenTelemetryProtocol` to send traces to Zipkin's
+  OTLP endpoint.
+* **Breaking change** With the default context carrier, `Baggage.Current` now
+  flows into child execution contexts as a snapshot. To apply baggage changes
+  from an awaited method, return the updated baggage and assign it to
+  `Baggage.Current` in the caller. Static `Baggage` helpers now honor explicitly
+  supplied empty baggage. Omit the argument to use `Baggage.Current`. The
+  `OpenTelemetry.Baggage.AllowUnsafeLegacyFlow` AppContext switch provides a
+  temporary compatibility option when enabled at startup.
+* **Breaking change** OTLP's `ExportProcessorType.Simple` now exports spans and
+  log records individually and in order from a processor thread. The call
+  that ends a span or emits a log can return before export completes. The
+  queue holds up to 2,048 items and drops new items when full. Call
+  `ForceFlush()` and check its result to confirm that pending exports finished.
+* **Breaking change** On .NET outside Windows, experimental OTLP disk retry
+  now rejects group- or world-writable directories anywhere in the retry path
+  by default, including `/tmp`. Use a private retry directory under parent
+  directories owned by the application user or root. The exporter creates
+  missing directories with owner-only access and rechecks permissions before
+  storage operations on .NET 10 and later.
+* **Breaking change** On non-browser platforms, `HttpClient` instances created
+  by the OTLP exporter now disable automatic cookie handling. Configure a
+  `Cookie` header explicitly if your endpoint requires one.
+* OTLP now splits oversized metric batches into requests within
+  `OtlpExporterOptions.MaxRequestSizeBytes`. This keeps large cumulative
+  collections exportable. Only metric points that exceed the limit on their
+  own are dropped.
+* Added `Sdk.DefaultTextMapPropagator`, which exposes the SDK's built-in W3C
+  Trace Context and Baggage propagator so applications can restore it after
+  setting a custom propagator.
+* With experimental retry enabled, OTLP/HTTP now retries `408 Request Timeout`.
+  In-memory retry honors `Retry-After` for all retryable HTTP status codes, and
+  OTLP/gRPC uses `RetryInfo` from trailers-only responses.
+* OTLP now preserves the rest of a log batch when one record contains unreadable
+  data. On .NET, OTLP/gRPC can recover from a failed HTTP/2 negotiation by
+  replacing its own `HttpClient`.
+* Fixed batch export processors reporting `ForceFlush()` success too early and
+  the periodic metric reader sometimes collecting twice in quick succession.
+  The experimental `otel.sdk.processor.span.processed` metric now counts only
+  sampled spans for simple and batch span export processors.
+* Self-diagnostics now indents continuation lines and escapes control
+  characters in log entries. It keeps the active configuration while
+  `OTEL_DIAGNOSTICS.json` is temporarily locked and immediately picks another
+  log filename when the next one is already in use.
+
 ## 1.21.0
 
 Release details: [1.21.0](https://github.com/open-telemetry/opentelemetry-dotnet/releases/tag/core-1.21.0)

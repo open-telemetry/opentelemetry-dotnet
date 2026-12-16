@@ -55,7 +55,7 @@ internal static class DeclarativeConfigurationReader
 
         using var reader = new StreamReader(fileStream);
 
-        var stream = new YamlStream();
+        var stream = new YamlStream { MaxDepth = YamlLimitsValidator.MaximumYamlStreamDepth };
         var documentTrackingParser = new YamlDocumentTrackingParser(new Parser(reader));
         stream.Load(documentTrackingParser);
 
