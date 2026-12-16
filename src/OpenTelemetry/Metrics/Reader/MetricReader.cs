@@ -318,6 +318,7 @@ public abstract partial class MetricReader : IDisposable
         OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect method called.");
         var startedAt = timeoutMilliseconds == Timeout.Infinite ? 0L : Stopwatch.GetTimestamp();
         var waited = false;
+        var waitedForCollectionsSucceeded = true;
         TaskCompletionSource<bool> tcs;
 
         while (true)
@@ -330,6 +331,18 @@ public abstract partial class MetricReader : IDisposable
 
                 if (collectionInProgress == null)
                 {
+                    if (waited && timeoutMilliseconds != Timeout.Infinite)
+                    {
+                        // The timeout may have elapsed after the wait ended. Running a collection
+                        // without any time left would take a snapshot it then fails to export.
+                        timeoutMilliseconds = Stopwatch.Remaining(timeoutMilliseconds, startedAt);
+
+                        if (timeoutMilliseconds == 0)
+                        {
+                            return false;
+                        }
+                    }
+
                     tcs = new TaskCompletionSource<bool>();
                     this.collectionTcs = tcs;
                     break;
@@ -351,12 +364,10 @@ public abstract partial class MetricReader : IDisposable
                 return false;
             }
 
+            // The collection waited for may have taken its snapshot after this call was made, so
+            // if it failed, measurements recorded before this call may not have been exported.
+            waitedForCollectionsSucceeded &= collectionInProgress.Task.GetAwaiter().GetResult();
             waited = true;
-        }
-
-        if (waited && timeoutMilliseconds != Timeout.Infinite)
-        {
-            timeoutMilliseconds = Stopwatch.Remaining(timeoutMilliseconds, startedAt);
         }
 
         var result = false;
@@ -385,6 +396,8 @@ public abstract partial class MetricReader : IDisposable
                 }
             }
         }
+
+        result &= waitedForCollectionsSucceeded;
 
         if (result)
         {

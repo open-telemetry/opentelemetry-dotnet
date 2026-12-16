@@ -229,6 +229,105 @@ public class MetricReaderTests
     }
 
     [Fact]
+    public async Task Collect_WhenCollectionWaitedForFails_ReturnsFalse()
+    {
+        using var callbackStarted = new ManualResetEventSlim();
+        using var allowCallbackToFinish = new ManualResetEventSlim();
+        using var callWaiting = new ManualResetEventSlim();
+
+        var callbackCount = 0;
+        var exportCount = 0;
+        long firstExportCounterSum = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = batch =>
+        {
+            var isFirstExport = Interlocked.Increment(ref exportCount) == 1;
+
+            if (isFirstExport)
+            {
+                foreach (var metric in batch)
+                {
+                    if (metric.Name == "test_counter")
+                    {
+                        foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+                        {
+                            Volatile.Write(ref firstExportCounterSum, metricPoint.GetSumLong());
+                        }
+                    }
+                }
+            }
+
+            return isFirstExport ? ExportResult.Failure : ExportResult.Success;
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new BaseExportingMetricReader(exporter)
+        {
+            TemporalityPreference = MetricReaderTemporalityPreference.Delta,
+        };
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        using var listener = new MetricReaderEventListener(message =>
+        {
+            if (string.Equals(message, WaitingForCollectionMessage, StringComparison.Ordinal))
+            {
+                callWaiting.Set();
+            }
+        });
+
+        // Holds the first collection before it takes its snapshot
+        meter.CreateObservableGauge("test_gauge", () =>
+        {
+            if (Interlocked.Increment(ref callbackCount) == 1)
+            {
+                callbackStarted.Set();
+                allowCallbackToFinish.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            return 1;
+        });
+
+        var counter = meter.CreateCounter<long>("test_counter");
+
+        var firstCall = RunOnDedicatedThread(() => provider.ForceFlush());
+        Task<bool>? secondCall = null;
+
+        try
+        {
+            Assert.True(callbackStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // Recorded before the second call, and taken by the snapshot of the first collection
+            counter.Add(1);
+
+            secondCall = RunOnDedicatedThread(() => provider.ForceFlush());
+
+            Assert.True(callWaiting.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            allowCallbackToFinish.Set();
+        }
+
+        Assert.False(await firstCall);
+        Assert.Equal(1, Volatile.Read(ref firstExportCounterSum));
+
+        // The second call's own collection succeeds, but the measurement recorded before it
+        // was in the export which failed.
+        Assert.NotNull(secondCall);
+        Assert.False(await secondCall);
+        Assert.Equal(2, Volatile.Read(ref exportCount));
+    }
+
+    [Fact]
     public async Task Collect_WhenCalledDuringCollection_TimeSpentWaitingCountsTowardsTimeout()
     {
         using var firstExportStarted = new ManualResetEventSlim();
