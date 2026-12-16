@@ -11,7 +11,7 @@ Notes](../../RELEASENOTES.md).
   recorded before the call when another collection (for example a periodic
   export) was already in progress. Such a call now waits for that collection to
   finish and then runs a new one.
-  ([#TODO](https://github.com/open-telemetry/opentelemetry-dotnet/pull/TODO))
+  ([#8264](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8264))
 
 ## 1.22.0
 
