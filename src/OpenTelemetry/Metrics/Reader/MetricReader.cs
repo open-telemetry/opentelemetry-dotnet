@@ -62,6 +62,7 @@ public abstract partial class MetricReader : IDisposable
     private Func<Type, AggregationTemporality> temporalityFunc = CumulativeTemporalityPreferenceFunc;
     private int suppressObservableInstrumentsCollection;
     private int shutdownCount;
+    private int failedCollectionCount;
     private TaskCompletionSource<bool>? collectionTcs;
     private BaseProvider? parentProvider;
 
@@ -317,8 +318,12 @@ public abstract partial class MetricReader : IDisposable
 
         OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect method called.");
         var startedAt = timeoutMilliseconds == Timeout.Infinite ? 0L : Stopwatch.GetTimestamp();
+
+        // A collection which runs while this call waits may take a snapshot of measurements
+        // recorded before the call, so if any collection fails before this call completes, the
+        // call fails too.
+        var failedCollectionCountAtStart = Volatile.Read(ref this.failedCollectionCount);
         var waited = false;
-        var waitedForCollectionsSucceeded = true;
         TaskCompletionSource<bool> tcs;
 
         while (true)
@@ -364,9 +369,6 @@ public abstract partial class MetricReader : IDisposable
                 return false;
             }
 
-            // The collection waited for may have taken its snapshot after this call was made, so
-            // if it failed, measurements recorded before this call may not have been exported.
-            waitedForCollectionsSucceeded &= collectionInProgress.Task.GetAwaiter().GetResult();
             waited = true;
         }
 
@@ -386,8 +388,13 @@ public abstract partial class MetricReader : IDisposable
         }
         finally
         {
-            tcs.TrySetResult(result);
+            if (!result)
+            {
+                Interlocked.Increment(ref this.failedCollectionCount);
+            }
 
+            // Free the slot before waking the calls waiting for this collection, so that they
+            // can start the next collection rather than find this one still in progress.
             lock (this.newTaskLock)
             {
                 if (ReferenceEquals(this.collectionTcs, tcs))
@@ -395,9 +402,11 @@ public abstract partial class MetricReader : IDisposable
                     this.collectionTcs = null;
                 }
             }
+
+            tcs.TrySetResult(result);
         }
 
-        result &= waitedForCollectionsSucceeded;
+        result = result && Volatile.Read(ref this.failedCollectionCount) == failedCollectionCountAtStart;
 
         if (result)
         {

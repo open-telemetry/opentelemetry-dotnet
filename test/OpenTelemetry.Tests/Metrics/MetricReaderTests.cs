@@ -8,6 +8,8 @@ using OpenTelemetry.Tests;
 
 namespace OpenTelemetry.Metrics.Tests;
 
+// The tests listen to the process-wide OpenTelemetrySdkEventSource to know when a call is waiting
+[Collection(EventSourceCollectionDefinition.Name)]
 public class MetricReaderTests
 {
     private const string SkippedBatchMessage = "PeriodicExportingMetricReader skipped exporting a batch because the timeout period has elapsed.";
@@ -325,6 +327,128 @@ public class MetricReaderTests
         Assert.NotNull(secondCall);
         Assert.False(await secondCall);
         Assert.Equal(2, Volatile.Read(ref exportCount));
+    }
+
+    [Fact]
+    public async Task Collect_WhenCollectionRunWhileCallWaitsFails_ReturnsFalse()
+    {
+        using var firstExportStarted = new ManualResetEventSlim();
+        using var allowFirstExportToFinish = new ManualResetEventSlim();
+        using var secondCallWaiting = new ManualResetEventSlim();
+        using var thirdCallWaiting = new ManualResetEventSlim();
+        using var allowThirdCallToWait = new ManualResetEventSlim();
+
+        var exportCount = 0;
+        long secondExportSum = 0;
+        var thirdCallThreadId = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = batch =>
+        {
+            switch (Interlocked.Increment(ref exportCount))
+            {
+                case 1:
+                    firstExportStarted.Set();
+                    allowFirstExportToFinish.Wait(TimeSpan.FromSeconds(30));
+                    return ExportResult.Success;
+
+                case 2:
+                    foreach (var metric in batch)
+                    {
+                        foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+                        {
+                            Volatile.Write(ref secondExportSum, metricPoint.GetSumLong());
+                        }
+                    }
+
+                    return ExportResult.Failure;
+
+                default:
+                    return ExportResult.Success;
+            }
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new BaseExportingMetricReader(exporter)
+        {
+            TemporalityPreference = MetricReaderTemporalityPreference.Delta,
+        };
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        using var listener = new MetricReaderEventListener(message =>
+        {
+            if (string.Equals(message, WaitingForCollectionMessage, StringComparison.Ordinal))
+            {
+                if (Environment.CurrentManagedThreadId == Volatile.Read(ref thirdCallThreadId))
+                {
+                    // Hold the third call until the collection run for the second call has failed,
+                    // so the third call never sees that collection in progress.
+                    thirdCallWaiting.Set();
+                    allowThirdCallToWait.Wait(TimeSpan.FromSeconds(30));
+                }
+                else
+                {
+                    secondCallWaiting.Set();
+                }
+            }
+        });
+
+        var counter = meter.CreateCounter<long>("test_counter");
+        counter.Add(1);
+
+        var firstCall = RunOnDedicatedThread(() => provider.ForceFlush());
+        Task<bool>? secondCall = null;
+        Task<bool>? thirdCall = null;
+
+        try
+        {
+            try
+            {
+                Assert.True(firstExportStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+                // Recorded after the first collection took its snapshot, but before the other calls
+                counter.Add(1);
+
+                secondCall = RunOnDedicatedThread(() => provider.ForceFlush());
+                Assert.True(secondCallWaiting.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+                thirdCall = RunOnDedicatedThread(() =>
+                {
+                    Volatile.Write(ref thirdCallThreadId, Environment.CurrentManagedThreadId);
+                    return provider.ForceFlush();
+                });
+                Assert.True(thirdCallWaiting.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+            }
+            finally
+            {
+                allowFirstExportToFinish.Set();
+            }
+
+            Assert.True(await firstCall);
+
+            // The collection run for the second call takes the measurement and fails to export it
+            Assert.NotNull(secondCall);
+            Assert.False(await secondCall);
+            Assert.Equal(1, Volatile.Read(ref secondExportSum));
+        }
+        finally
+        {
+            allowThirdCallToWait.Set();
+        }
+
+        // The third call's own collection succeeds, but the measurement recorded before it was in
+        // the export which failed.
+        Assert.NotNull(thirdCall);
+        Assert.False(await thirdCall);
+        Assert.Equal(3, Volatile.Read(ref exportCount));
     }
 
     [Fact]
