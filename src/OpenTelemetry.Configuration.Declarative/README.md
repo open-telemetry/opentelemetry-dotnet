@@ -398,7 +398,9 @@ propagator:
   built is kept, whether the call comes before or after
   `UseDeclarativeConfiguration()`, and a warning names both. A call made after
   the first provider is built replaces the document's propagator without a
-  warning.
+  warning. Do not call it from another thread while the first provider is
+  built: the SDK does not synchronize the propagator, so the document can
+  replace that call's propagator.
 - **Missing or empty.** When `propagator` is missing, null, or names nothing,
   the process's propagator is left unchanged and a warning is logged. This
   differs from the schema, which specifies a no-op propagator: in .NET,

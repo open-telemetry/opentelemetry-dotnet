@@ -26,7 +26,10 @@ internal sealed class DeclarativePropagatorApplier :
     private static readonly string[] KnownNames = [YamlKeys.TraceContext, YamlKeys.Baggage];
     private static readonly string[] KnownListNames = [YamlKeys.TraceContext, YamlKeys.Baggage, YamlKeys.None];
 
-    // Guards the read, compare and write of the static across service providers.
+    // Guards the read, compare and write of the static across service providers. It does not
+    // synchronize with Sdk.SetDefaultTextMapPropagator, which writes the static without a lock:
+    // a call from code between the read and the write is replaced. An atomic compare-exchange
+    // needs a change in OpenTelemetry.Api.
     private static readonly Lock InstallLock = new();
 
     // The last propagator this class installed, so that a later service provider can replace it.
