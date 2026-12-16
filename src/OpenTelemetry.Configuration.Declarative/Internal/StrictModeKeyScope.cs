@@ -16,23 +16,28 @@ namespace OpenTelemetry.Configuration.Declarative;
 internal static class StrictModeKeyScope
 {
     /// <summary>
-    /// The configuration section core binds to <c>SelfDiagnosticsOptions</c>.
+    /// The configuration section the Console exporter binds to <c>ConsoleExporterOptions</c>.
     /// </summary>
-    internal const string SelfDiagnosticsSectionPath = "OpenTelemetry:SelfDiagnostics";
+    private const string ConsoleExporterSectionPath = "OpenTelemetry:Exporters:Console";
 
     /// <summary>
-    /// The configuration paths the SDK binds into options. Each is masked as a whole path: the key
-    /// equals the path or sits beneath it, so settings applications define elsewhere under
+    /// The configuration section core binds to <c>SelfDiagnosticsOptions</c>.
+    /// </summary>
+    private const string SelfDiagnosticsSectionPath = "OpenTelemetry:SelfDiagnostics";
+
+    /// <summary>
+    /// Gets the configuration paths the SDK binds into options. Each is masked as a whole path: the
+    /// key equals the path or sits beneath it, so settings applications define elsewhere under
     /// <c>OpenTelemetry</c> stay visible. Only paths the SDK currently binds are listed.
     /// </summary>
 #if NET
-    private static readonly FrozenSet<string> ReservedSectionPaths = FrozenSet.ToFrozenSet(
-        ["OpenTelemetry:Exporters:Console", SelfDiagnosticsSectionPath],
+    internal static FrozenSet<string> ReservedSectionPaths { get; } = FrozenSet.ToFrozenSet(
+        [ConsoleExporterSectionPath, SelfDiagnosticsSectionPath],
         StringComparer.OrdinalIgnoreCase);
 #else
-    private static readonly HashSet<string> ReservedSectionPaths = new(StringComparer.OrdinalIgnoreCase)
+    internal static HashSet<string> ReservedSectionPaths { get; } = new(StringComparer.OrdinalIgnoreCase)
     {
-        "OpenTelemetry:Exporters:Console",
+        ConsoleExporterSectionPath,
         SelfDiagnosticsSectionPath,
     };
 #endif

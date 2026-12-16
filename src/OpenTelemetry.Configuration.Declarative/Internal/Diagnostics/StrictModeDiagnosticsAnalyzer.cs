@@ -190,7 +190,7 @@ internal static class StrictModeDiagnosticsAnalyzer
             && string.Equals(providerValue, importedValue, StringComparison.Ordinal);
 
     // Returns the in-scope keys the provider sets: first-segment OTEL_* keys, and every populated
-    // key within the self-diagnostics section by its full path.
+    // key within a reserved SDK section by its full path.
     private static IEnumerable<string> GetInScopeKeys(
         IConfigurationProvider provider,
         bool includeEmptyValues = false)
@@ -208,9 +208,12 @@ internal static class StrictModeDiagnosticsAnalyzer
             }
         }
 
-        foreach (var key in GetPopulatedKeys(provider, StrictModeKeyScope.SelfDiagnosticsSectionPath, includeEmptyValues))
+        foreach (var path in StrictModeKeyScope.ReservedSectionPaths)
         {
-            yield return key;
+            foreach (var key in GetPopulatedKeys(provider, path, includeEmptyValues))
+            {
+                yield return key;
+            }
         }
     }
 

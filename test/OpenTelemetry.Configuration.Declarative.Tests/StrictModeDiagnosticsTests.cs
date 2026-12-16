@@ -905,6 +905,56 @@ public sealed class StrictModeDiagnosticsTests
         Assert.Equal("OpenTelemetry:SelfDiagnostics:LogToStdout", laterSource.Payload![2]);
     }
 
+    [Fact]
+    public void EarlierConsoleExporterSection_IsReportedByFullPath()
+    {
+        using var yamlFile = DeclarativeYamlTestFile.CreateDeclarativeYaml(disabled: false);
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["OpenTelemetry:Exporters:Console:Targets"] = "Debug",
+                ["OpenTelemetry:Exporters:Console:Empty"] = string.Empty,
+                ["OpenTelemetry:Exporters:ConsoleFoo:Targets"] = "Console",
+                ["OpenTelemetry:Otlp:Endpoint"] = "http://collector:4318",
+            })
+            .Build();
+
+        using var listener = CreateListener(EventLevel.Warning);
+
+        BuildAllSignals(config, yamlFile.Path);
+
+        var evt = Assert.Single(listener.Messages, e => e.EventId == SettingsIgnoredEventId);
+        Assert.Equal("OpenTelemetry:Exporters:Console:Targets", evt.Payload![1]);
+    }
+
+    [Fact]
+    public void LaterConsoleExporterSection_IsReportedAsUnmasked()
+    {
+        using var yamlFile = DeclarativeYamlTestFile.CreateDeclarativeYaml(disabled: false);
+
+        using var config = new ConfigurationManager();
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(config);
+        services.AddOpenTelemetry()
+            .UseDeclarativeConfiguration(yamlFile.Path)
+            .WithTracing();
+
+        config.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["OpenTelemetry:Exporters:Console:Targets"] = "Debug",
+            ["OpenTelemetry:AppOwned:Key"] = "value",
+        });
+
+        using var listener = CreateListener(EventLevel.Warning);
+
+        using var serviceProvider = services.BuildServiceProvider();
+        _ = serviceProvider.GetRequiredService<TracerProvider>();
+
+        var laterSource = Assert.Single(listener.Messages, e => e.EventId == LaterSourceEventId);
+        Assert.Equal("OpenTelemetry:Exporters:Console:Targets", laterSource.Payload![2]);
+    }
+
     private static void BuildAllSignals(IConfiguration configuration, string yamlPath)
     {
         var services = new ServiceCollection();
