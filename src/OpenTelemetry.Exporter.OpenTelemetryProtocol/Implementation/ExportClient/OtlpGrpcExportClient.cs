@@ -103,7 +103,8 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
             }
 
             var trailingHeaders = httpResponse.TrailingHeaders();
-            if (!GrpcProtocolHelpers.TryGetResponseStatus(httpResponse, trailingHeaders, out var status, out var statusHeaders))
+            var hasGrpcStatus = GrpcProtocolHelpers.TryGetResponseStatus(httpResponse, trailingHeaders, out var status, out var statusHeaders);
+            if (!hasGrpcStatus)
             {
 #if NET
                 using var responseStream = httpResponse.Content.ReadAsStream(cancellationToken);
@@ -130,7 +131,7 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
                 // headers which can only be reliably accessed after reading
                 // the response body.
                 trailingHeaders = httpResponse.TrailingHeaders();
-                _ = GrpcProtocolHelpers.TryGetResponseStatus(httpResponse, trailingHeaders, out status, out statusHeaders);
+                hasGrpcStatus = GrpcProtocolHelpers.TryGetResponseStatus(httpResponse, trailingHeaders, out status, out statusHeaders);
             }
 
             if (status.StatusCode == StatusCode.OK)
@@ -150,7 +151,10 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
                     throwOnMultipleValues: false);
             }
 
-            OpenTelemetryProtocolExporterEventSource.Log.ExportFailure(this.Endpoint, "Export failed due to unexpected status code.", status);
+            OpenTelemetryProtocolExporterEventSource.Log.ExportFailure(
+                this.Endpoint,
+                hasGrpcStatus ? "Export failed due to unexpected status code." : Status.NoReplyDetailMessage,
+                status);
 
             return new ExportClientGrpcResponse(
                 success: false,

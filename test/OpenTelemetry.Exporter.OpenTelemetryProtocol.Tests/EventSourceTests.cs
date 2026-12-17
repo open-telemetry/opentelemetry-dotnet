@@ -17,6 +17,8 @@ namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Tests;
 [Collection(EventSourceCollectionDefinition.Name)]
 public class EventSourceTests
 {
+    private const string UnexpectedStatusCodeMessage = "Export failed due to unexpected status code.";
+
     [Fact]
     public void EventSourceTests_OpenTelemetryProtocolExporterEventSource() =>
         EventSourceTestHelper.ValidateEventSourceIds<OpenTelemetryProtocolExporterEventSource>();
@@ -172,13 +174,19 @@ public class EventSourceTests
     }
 
     [Theory]
-    [InlineData("7", "remote%20sensitive%20detail", "Status(StatusCode=\"PermissionDenied\")", "remote sensitive detail")]
-    [InlineData("malformed-secret-status", null, "Status(StatusCode=\"Internal\", DebugException=\"InvalidOperationException\")", "malformed-secret-status")]
-    public void EventSourceTests_OtlpGrpcExportClient_ExportFailure_RedactsRemoteStatusAndParseFailureText(
-        string grpcStatusHeader,
+    [InlineData("7", "remote%20sensitive%20detail", UnexpectedStatusCodeMessage, "Status(StatusCode=\"PermissionDenied\")")]
+    [InlineData(
+        "malformed-secret-status",
+        null,
+        UnexpectedStatusCodeMessage,
+        "Status(StatusCode=\"Internal\", DebugException=\"InvalidOperationException\")")]
+    [InlineData(null, null, Status.NoReplyDetailMessage, "Status(StatusCode=\"Internal\")")]
+    [InlineData("13", Status.NoReplyDetailMessage, UnexpectedStatusCodeMessage, "Status(StatusCode=\"Internal\")")]
+    public void EventSourceTests_OtlpGrpcExportClient_ExportFailure_ReportsSafeStatus(
+        string? grpcStatusHeader,
         string? grpcMessageHeader,
-        string expectedStatusPayload,
-        string forbiddenSubstring)
+        string expectedMessage,
+        string expectedStatusPayload)
     {
         const int ExportFailureEventId = 23;
 
@@ -204,16 +212,11 @@ public class EventSourceTests
         Assert.Collection(
             exportFailure.Payload!,
             endpoint => Assert.Equal("http://localhost:4317", endpoint),
-            message => Assert.Equal("Export failed due to unexpected status code.", message),
-            status =>
-            {
-                var statusText = Assert.IsType<string>(status);
-                Assert.Equal(expectedStatusPayload, statusText);
-                Assert.DoesNotContain(forbiddenSubstring, statusText, StringComparison.Ordinal);
-            });
+            message => Assert.Equal(expectedMessage, message),
+            status => Assert.Equal(expectedStatusPayload, status));
     }
 
-    private sealed class StubGrpcResponseHandler(string grpcStatus, string? grpcMessage) : HttpMessageHandler
+    private sealed class StubGrpcResponseHandler(string? grpcStatus, string? grpcMessage) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(this.CreateResponse(request));
@@ -231,7 +234,11 @@ public class EventSourceTests
                 Content = new ByteArrayContent([0]),
             };
 
-            response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, grpcStatus);
+            if (grpcStatus != null)
+            {
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, grpcStatus);
+            }
+
             if (grpcMessage != null)
             {
                 response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.MessageTrailer, grpcMessage);
