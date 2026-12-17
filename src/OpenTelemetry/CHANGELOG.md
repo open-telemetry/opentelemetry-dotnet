@@ -15,6 +15,12 @@ Notes](../../RELEASENOTES.md).
   the [`service.criticality` resource attribute](https://github.com/open-telemetry/semantic-conventions/blob/v1.46.0/docs/registry/attributes/service.md#service-criticality).
   ([#7725](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7725))
 
+* Fixed a dropped activity started from an explicit parent context, with no
+  `Activity.Current` from the same trace, returning `null` and so causing its
+  children to be sampled as orphaned new roots. An unsampled `Activity` is now
+  created instead.
+  ([#TODO](https://github.com/open-telemetry/opentelemetry-dotnet/pull/TODO))
+
 ## 1.22.0
 
 Released 2026-Dec-14

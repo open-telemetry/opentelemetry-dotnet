@@ -721,13 +721,25 @@ internal sealed class TracerProviderSdk : TracerProvider
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ActivitySamplingResult PropagateOrIgnoreData(ref ActivityCreationOptions<ActivityContext> options)
     {
-        var isRootSpan = options.Parent.TraceId == default;
+        var parent = options.Parent;
+        var isRootSpan = parent.TraceId == default;
 
         // If it is the root span or the parent is remote select PropagationData so the trace ID is preserved
         // even if no activity of the trace is recorded (sampled per OpenTelemetry parlance).
-        return (isRootSpan || options.Parent.IsRemote)
-            ? ActivitySamplingResult.PropagationData
-            : ActivitySamplingResult.None;
+        if (isRootSpan || parent.IsRemote)
+        {
+            return ActivitySamplingResult.PropagationData;
+        }
+
+        // The parent is local. Returning None avoids allocating an Activity for every dropped child, but it
+        // also means no Activity becomes Activity.Current for the children of the dropped activity. That is
+        // fine when the ambient Activity already belongs to the same trace, as the children inherit its
+        // (unsampled) decision. If it does not, such as when the parent was passed explicitly to a worker
+        // with no ambient Activity, the children would be parentless and be sampled as new, orphaned, roots.
+        // In that case select PropagationData so the trace ID and the decision are preserved.
+        return Activity.Current is { } current && current.TraceId == parent.TraceId
+            ? ActivitySamplingResult.None
+            : ActivitySamplingResult.PropagationData;
     }
 
 #if !NET10_0
