@@ -8,7 +8,6 @@ using OpenTelemetry.Tests;
 
 namespace OpenTelemetry.Metrics.Tests;
 
-// The tests listen to the process-wide OpenTelemetrySdkEventSource to know when a call is waiting
 [Collection(EventSourceCollectionDefinition.Name)]
 public class MetricReaderTests
 {
