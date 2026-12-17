@@ -182,6 +182,7 @@ public class EventSourceTests
         "Status(StatusCode=\"Internal\", DebugException=\"InvalidOperationException\")")]
     [InlineData(null, null, Status.NoReplyDetailMessage, "Status(StatusCode=\"Internal\")")]
     [InlineData("13", Status.NoReplyDetailMessage, UnexpectedStatusCodeMessage, "Status(StatusCode=\"Internal\")")]
+    [InlineData("123456789", null, UnexpectedStatusCodeMessage, "Status(StatusCode=\"Unknown\")")]
     public void EventSourceTests_OtlpGrpcExportClient_ExportFailure_ReportsSafeStatus(
         string? grpcStatusHeader,
         string? grpcMessageHeader,
