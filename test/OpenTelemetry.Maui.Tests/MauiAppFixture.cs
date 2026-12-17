@@ -39,6 +39,7 @@ public sealed class MauiAppFixture : IAsyncLifetime
 
     private static readonly TimeSpan BuildAndInstallTimeout = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan InstrumentationTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan LogcatTimeout = TimeSpan.FromSeconds(30);
 
     internal OtlpHttpCollector Collector { get; private set; } = null!;
 
@@ -69,14 +70,29 @@ public sealed class MauiAppFixture : IAsyncLifetime
             return;
         }
 
+        // Only keep the log of the run, to show why the app crashed if it does.
+        TryClearLogcat();
+
         // Run the on-device instrumentation synchronously. It executes the tests via
         // Microsoft.Testing.Platform in the running MAUI app, which export OTLP to
         // the collector.
-        var (runExitCode, runOutput) = RunProcess(
-            "adb",
-            ["shell", "am", "instrument", "-w", InstrumentationComponent],
-            repoRoot,
-            InstrumentationTimeout);
+        int runExitCode;
+        string runOutput;
+
+        try
+        {
+            (runExitCode, runOutput) = RunProcess(
+                "adb",
+                ["shell", "am", "instrument", "-w", InstrumentationComponent],
+                repoRoot,
+                InstrumentationTimeout);
+        }
+        catch (InvalidOperationException ex)
+        {
+            // The instrumentation did not finish in time, so report it as a failure
+            // (rather than throwing) so that the logcat is collected to show why.
+            (runExitCode, runOutput) = (-1, ex.Message);
+        }
 
         // 'am instrument' exits 0 even when tests fail; success is signalled by the
         // instrumentation result: Result.Ok (INSTRUMENTATION_CODE: -1) with failed=0.
@@ -91,6 +107,11 @@ public sealed class MauiAppFixture : IAsyncLifetime
 
         this.DeviceRunExitCode = succeeded ? 0 : 1;
         this.DeviceRunOutput = installOutput + Environment.NewLine + runOutput;
+
+        if (!succeeded)
+        {
+            this.DeviceRunOutput += Environment.NewLine + "Logcat:" + Environment.NewLine + GetLogcat();
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -134,6 +155,36 @@ public sealed class MauiAppFixture : IAsyncLifetime
         }
 
         return $"net{Environment.Version.ToString(2)}-android";
+    }
+
+    /// <summary>
+    /// Gets the most recent warnings and errors logged by the emulator, which will include
+    /// the reason for the instrumented process crashing, as it is not otherwise reported.
+    /// </summary>
+    /// <returns>The recent warnings and errors in the log of the emulator.</returns>
+    private static string GetLogcat()
+    {
+        try
+        {
+            var (_, logcat) = RunProcess("adb", ["logcat", "-d", "-t", "300", "-v", "threadtime", "*:W"], RepoRoot(), LogcatTimeout);
+            return logcat;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return "Failed to get logcat: " + ex.Message;
+        }
+    }
+
+    private static void TryClearLogcat()
+    {
+        try
+        {
+            _ = RunProcess("adb", ["logcat", "-c"], RepoRoot(), LogcatTimeout);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Best effort only
+        }
     }
 
     private static string RepoRoot()

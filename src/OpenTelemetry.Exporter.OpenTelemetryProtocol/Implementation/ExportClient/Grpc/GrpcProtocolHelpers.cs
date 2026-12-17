@@ -32,6 +32,16 @@ internal static class GrpcProtocolHelpers
 
     public static Status GetResponseStatus(HttpResponseMessage httpResponse, HttpHeaders trailingHeaders, out HttpHeaders? statusHeaders)
     {
+        _ = TryGetResponseStatus(httpResponse, trailingHeaders, out var status, out statusHeaders);
+        return status;
+    }
+
+    public static bool TryGetResponseStatus(
+        HttpResponseMessage httpResponse,
+        HttpHeaders trailingHeaders,
+        out Status status,
+        out HttpHeaders? statusHeaders)
+    {
         try
         {
 #if NET
@@ -41,28 +51,32 @@ internal static class GrpcProtocolHelpers
 #endif
 
             statusHeaders = hasTrailingHeaders ? trailingHeaders : httpResponse.Headers;
-            return GetStatusCore(statusHeaders);
+            return TryGetStatusCore(statusHeaders, out status);
         }
         catch (Exception ex)
         {
             // Handle error from parsing badly formed status
             statusHeaders = null;
-            return new Status(StatusCode.Internal, ex.Message, ex);
+            status = new Status(StatusCode.Internal, ex.Message, ex);
+            return true;
         }
     }
 
-    public static Status GetStatusCore(HttpHeaders headers)
+    public static Status GetStatusCore(HttpHeaders headers) =>
+        TryGetStatusCore(headers, out var status) ? status : Status.NoReply;
+
+    public static bool TryGetStatusCore(HttpHeaders headers, out Status status)
     {
         var grpcStatus = GetHeaderValue(headers, StatusTrailer);
 
         // grpc-status is a required trailer
         if (grpcStatus == null)
         {
-            return Status.NoReply;
+            status = Status.NoReply;
+            return false;
         }
 
-        int statusValue;
-        if (!int.TryParse(grpcStatus, NumberStyles.None, CultureInfo.InvariantCulture, out statusValue))
+        if (!int.TryParse(grpcStatus, NumberStyles.None, CultureInfo.InvariantCulture, out var statusValue))
         {
             throw new InvalidOperationException("Unexpected grpc-status value: " + grpcStatus);
         }
@@ -79,7 +93,8 @@ internal static class GrpcProtocolHelpers
             grpcMessage = Uri.UnescapeDataString(grpcMessage);
         }
 
-        return new Status((StatusCode)statusValue, grpcMessage ?? string.Empty);
+        status = new Status((StatusCode)statusValue, grpcMessage ?? string.Empty);
+        return true;
     }
 
     /// <summary>

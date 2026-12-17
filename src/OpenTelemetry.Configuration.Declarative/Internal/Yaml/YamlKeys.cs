@@ -47,6 +47,12 @@ internal static class YamlKeys
     internal const string LocalParentSampled = "local_parent_sampled";
     internal const string LocalParentNotSampled = "local_parent_not_sampled";
     internal const string Ratio = "ratio";
+    internal const string Propagator = "propagator";
+    internal const string Composite = "composite";
+    internal const string CompositeList = "composite_list";
+    internal const string TraceContext = "tracecontext";
+    internal const string Baggage = "baggage";
+    internal const string None = "none";
 
     /// <summary>
     /// Key names the schema marks as under development (with the <c>/development</c> suffix).
