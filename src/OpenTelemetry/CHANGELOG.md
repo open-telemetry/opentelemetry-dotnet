@@ -10,6 +10,11 @@ Notes](../../RELEASENOTES.md).
   Semantic Conventions version `1.46.0`.
   ([#8265](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8265))
 
+* Add support for setting the operational criticality of a service using the
+  new `AddServiceCriticality()` extension method on `ResourceBuilder` with
+  the [`service.criticality` resource attribute](https://github.com/open-telemetry/semantic-conventions/blob/v1.46.0/docs/registry/attributes/service.md#service-criticality).
+  ([#7725](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7725))
+
 * Non-finite histogram measurements (`NaN`, `+Inf`, `-Inf`) are now dropped
   rather than recorded, so they can no longer permanently corrupt the sum,
   min, and max of a cumulative histogram stream. This aligns the explicit-bucket
