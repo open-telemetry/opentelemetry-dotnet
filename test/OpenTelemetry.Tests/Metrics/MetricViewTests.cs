@@ -549,8 +549,8 @@ public class MetricViewTests : MetricTestsBase
 
         meterProvider.ForceFlush(MaxTimeToAllowForFlush);
 
-        Assert.Single(exportedItems);
-        Assert.Equal("counterInteresting", exportedItems[0].Name);
+        var metric = Assert.Single(exportedItems);
+        Assert.Equal("counterInteresting", metric.Name);
     }
 
     [Fact]
@@ -569,8 +569,8 @@ public class MetricViewTests : MetricTestsBase
         counter.Add(2.5);
         meterProvider.ForceFlush(MaxTimeToAllowForFlush);
 
-        Assert.Single(exportedItems);
-        Assert.Equal(MetricType.Histogram, exportedItems[0].MetricType);
+        var metric = Assert.Single(exportedItems);
+        Assert.Equal(MetricType.Histogram, metric.MetricType);
     }
 
     [Fact]
@@ -589,8 +589,7 @@ public class MetricViewTests : MetricTestsBase
         histogram.Record(10);
         meterProvider.ForceFlush(MaxTimeToAllowForFlush);
 
-        Assert.Single(exportedItems);
-        var metric = exportedItems[0];
+        var metric = Assert.Single(exportedItems);
         Assert.Equal(MetricType.LongSumNonMonotonic, metric.MetricType);
 
         List<MetricPoint> metricPoints = [];
@@ -599,8 +598,8 @@ public class MetricViewTests : MetricTestsBase
             metricPoints.Add(mp);
         }
 
-        Assert.Single(metricPoints);
-        Assert.Equal(15, metricPoints[0].GetSumLong());
+        var metricPoint = Assert.Single(metricPoints);
+        Assert.Equal(15, metricPoint.GetSumLong());
     }
 
     [Fact]
@@ -619,8 +618,7 @@ public class MetricViewTests : MetricTestsBase
         histogram.Record(2.5);
         meterProvider.ForceFlush(MaxTimeToAllowForFlush);
 
-        Assert.Single(exportedItems);
-        var metric = exportedItems[0];
+        var metric = Assert.Single(exportedItems);
         Assert.Equal(MetricType.DoubleSumNonMonotonic, metric.MetricType);
 
         List<MetricPoint> metricPoints = [];
@@ -629,8 +627,8 @@ public class MetricViewTests : MetricTestsBase
             metricPoints.Add(mp);
         }
 
-        Assert.Single(metricPoints);
-        Assert.Equal(4.0, metricPoints[0].GetSumDouble());
+        var metricPoint = Assert.Single(metricPoints);
+        Assert.Equal(4.0, metricPoint.GetSumDouble());
     }
 
     [Fact]
@@ -677,17 +675,15 @@ public class MetricViewTests : MetricTestsBase
         {
             var observableCounter = meter.CreateObservableCounter<long>("obsCounter", () => 10);
 
-            var metricViewIgnoredEvents = eventListener.Messages.Where(e => e.EventId == 41).ToList();
-            Assert.Single(metricViewIgnoredEvents);
+            var metricViewIgnoredEvent = Assert.Single(eventListener.Messages, e => e.EventId == 41);
 
-            var reason = metricViewIgnoredEvents[0].Payload![2] as string;
+            var reason = metricViewIgnoredEvent.Payload![2] as string;
             Assert.Contains("AggregationKind Histogram", reason, StringComparison.Ordinal);
         }
 
         meterProvider.ForceFlush(MaxTimeToAllowForFlush);
 
-        Assert.Single(exportedItems);
-        var metric = exportedItems[0];
+        var metric = Assert.Single(exportedItems);
         Assert.Equal(MetricType.LongSum, metric.MetricType);
 
         List<MetricPoint> metricPoints = [];
@@ -696,8 +692,8 @@ public class MetricViewTests : MetricTestsBase
             metricPoints.Add(mp);
         }
 
-        Assert.Single(metricPoints);
-        Assert.Equal(10, metricPoints[0].GetSumLong());
+        var metricPoint = Assert.Single(metricPoints);
+        Assert.Equal(10, metricPoint.GetSumLong());
     }
 
     [Fact]
@@ -754,18 +750,17 @@ public class MetricViewTests : MetricTestsBase
             // default, not as something the caller explicitly requested.
             var observableCounter = meter.CreateObservableCounter<long>("obsCounter", () => 10);
 
-            var metricViewIgnoredEvents = eventListener.Messages.Where(e => e.EventId == 41).ToList();
-            Assert.Single(metricViewIgnoredEvents);
+            var metricViewIgnoredEvent = Assert.Single(eventListener.Messages, e => e.EventId == 41);
 
-            var reason = metricViewIgnoredEvents[0].Payload![2] as string;
+            var reason = metricViewIgnoredEvent.Payload![2] as string;
             Assert.Contains("default aggregation kind of this configuration", reason, StringComparison.Ordinal);
             Assert.DoesNotContain("requested AggregationKind", reason, StringComparison.Ordinal);
         }
 
         meterProvider.ForceFlush(MaxTimeToAllowForFlush);
 
-        Assert.Single(exportedItems);
-        Assert.Equal(MetricType.LongSum, exportedItems[0].MetricType);
+        var metric = Assert.Single(exportedItems);
+        Assert.Equal(MetricType.LongSum, metric.MetricType);
     }
 
     [Fact]
@@ -786,8 +781,7 @@ public class MetricViewTests : MetricTestsBase
 
         meterProvider.ForceFlush(MaxTimeToAllowForFlush);
 
-        Assert.Single(exportedItems);
-        var metric = exportedItems[0];
+        var metric = Assert.Single(exportedItems);
         Assert.Equal(MetricType.ExponentialHistogram, metric.MetricType);
 
         List<MetricPoint> metricPoints = [];
@@ -796,8 +790,7 @@ public class MetricViewTests : MetricTestsBase
             metricPoints.Add(mp);
         }
 
-        Assert.Single(metricPoints);
-        var metricPoint = metricPoints[0];
+        var metricPoint = Assert.Single(metricPoints);
 
         Assert.Equal(6, metricPoint.GetHistogramSum());
         Assert.Equal(3, metricPoint.GetHistogramCount());
@@ -824,8 +817,7 @@ public class MetricViewTests : MetricTestsBase
         counter.Add(3);
         meterProvider.ForceFlush(MaxTimeToAllowForFlush);
 
-        Assert.Single(exportedItems);
-        var metric = exportedItems[0];
+        var metric = Assert.Single(exportedItems);
         Assert.Equal(MetricType.Histogram, metric.MetricType);
 
         List<MetricPoint> metricPoints = [];
@@ -834,8 +826,7 @@ public class MetricViewTests : MetricTestsBase
             metricPoints.Add(mp);
         }
 
-        Assert.Single(metricPoints);
-        var histogramPoint = metricPoints[0];
+        var histogramPoint = Assert.Single(metricPoints);
 
         Assert.Equal(6, histogramPoint.GetHistogramSum());
         Assert.Equal(3, histogramPoint.GetHistogramCount());
@@ -867,8 +858,7 @@ public class MetricViewTests : MetricTestsBase
         upDownCounter.Add(-2);
         meterProvider.ForceFlush(MaxTimeToAllowForFlush);
 
-        Assert.Single(exportedItems);
-        var metric = exportedItems[0];
+        var metric = Assert.Single(exportedItems);
         Assert.Equal(MetricType.Histogram, metric.MetricType);
 
         List<MetricPoint> metricPoints = [];
@@ -877,8 +867,7 @@ public class MetricViewTests : MetricTestsBase
             metricPoints.Add(mp);
         }
 
-        Assert.Single(metricPoints);
-        var histogramPoint = metricPoints[0];
+        var histogramPoint = Assert.Single(metricPoints);
 
         Assert.Equal(2, histogramPoint.GetHistogramCount());
 
@@ -901,8 +890,7 @@ public class MetricViewTests : MetricTestsBase
         meter.CreateObservableGauge("myObservableGauge", () => 42L);
         meterProvider.ForceFlush(MaxTimeToAllowForFlush);
 
-        Assert.Single(exportedItems);
-        var metric = exportedItems[0];
+        var metric = Assert.Single(exportedItems);
         Assert.Equal("myObservableGauge", metric.Name);
 
         // metricStreamConfig set to null in MeterProviderSDK and defaults to Gauge
@@ -914,8 +902,8 @@ public class MetricViewTests : MetricTestsBase
             metricPoints.Add(mp);
         }
 
-        Assert.Single(metricPoints);
-        Assert.Equal(42, metricPoints[0].GetGaugeLastValueLong());
+        var metricPoint = Assert.Single(metricPoints);
+        Assert.Equal(42, metricPoint.GetGaugeLastValueLong());
     }
 
     [Fact]

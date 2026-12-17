@@ -834,8 +834,7 @@ public class AggregatorTests
             metricPoints.Add(mp);
         }
 
-        Assert.Single(metricPoints);
-        return metricPoints[0];
+        return Assert.Single(metricPoints);
     }
 
     private static void HistogramSnapshotThread(object? obj)
