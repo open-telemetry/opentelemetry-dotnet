@@ -21,6 +21,11 @@ Notes](../../RELEASENOTES.md).
   and exponential histograms with the metrics SDK specification.
   ([#7759](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7759))
 
+* Fixed `MeterProvider.ForceFlush()`, `MeterProvider.Shutdown()` and
+  `MetricReader.Collect()` returning `true` without exporting measurements
+  recorded before the call when another collection was already in progress.
+  ([#8264](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8264))
+
 ## 1.22.0
 
 Released 2026-Dec-14
