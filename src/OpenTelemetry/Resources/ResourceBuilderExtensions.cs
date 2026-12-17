@@ -162,7 +162,7 @@ public static class ResourceBuilderExtensions
     /// conventions</a>.
     /// </summary>
     /// <param name="resourceBuilder"><see cref="ResourceBuilder"/>.</param>
-    /// <param name="serviceCriticality">The operational criticality of the service.</param>
+    /// <param name="serviceCriticality">The operational criticality of the service. The recommended values are: <c>low</c>, <c>medium</c>, <c>high</c>, and <c>critical</c>.</param>
     /// <returns>Returns <see cref="ResourceBuilder"/> for chaining.</returns>
     public static ResourceBuilder AddServiceCriticality(
         this ResourceBuilder resourceBuilder,
