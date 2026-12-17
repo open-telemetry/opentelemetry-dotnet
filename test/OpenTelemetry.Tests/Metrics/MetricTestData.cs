@@ -50,7 +50,7 @@ internal static class MetricTestData
         { new double[] { double.NegativeInfinity, 0.0, double.PositiveInfinity }, DefaultHistogram, double.NegativeInfinity, double.PositiveInfinity },
         { new double[] { 1.0 }, DefaultHistogram, 1.0, 1.0 },
         { new double[] { 5.0, 100.0, 4.0, 101.0, -2.0, 97.0 }, ExplicitBucketHistogram, -2.0, 101.0 },
-        { new double[] { 5.0, 100.0, 4.0, 101.0, -2.0, 97.0 }, Base2ExponentialHistogram, 4.0, 101.0 },
+        { new double[] { 5.0, 100.0, 4.0, 101.0, -2.0, 97.0 }, Base2ExponentialHistogram, -2.0, 101.0 },
     };
 
     public static TheoryData<double[], string> InvalidHistogramMinMax => new()
