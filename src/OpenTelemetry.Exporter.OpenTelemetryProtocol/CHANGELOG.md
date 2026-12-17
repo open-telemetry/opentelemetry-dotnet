@@ -12,6 +12,11 @@ Notes](../../RELEASENOTES.md).
   placeholder text.
   ([#8245](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8245))
 
+* Redacted gRPC status descriptions, undefined status values, and parser
+  exception messages from the OTLP/gRPC export failure event and preserved the
+  message for responses missing a gRPC status.
+  ([#8243](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8243))
+
 ## 1.22.0
 
 Released 2026-Dec-14
