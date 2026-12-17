@@ -102,7 +102,7 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
     {
         if (Log.IsEnabled(EventLevel.Error, EventKeywords.All))
         {
-            this.ExportFailure(RedactEndpointUri(endpoint), message, status.ToString());
+            this.ExportFailure(RedactEndpointUri(endpoint), message, FormatStatus(status));
         }
     }
 
@@ -438,6 +438,19 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
         Level = EventLevel.Warning)]
     internal void BatchExportedAsMultipleRequests(long itemCount, long maxRequestSizeBytes, long requestCount)
         => this.WriteEvent(47, itemCount, maxRequestSizeBytes, requestCount);
+
+    private static string FormatStatus(Status status)
+    {
+#if NET
+        var statusCode = Enum.GetName(status.StatusCode) ?? nameof(StatusCode.Unknown);
+#else
+        var statusCode = Enum.GetName(typeof(StatusCode), status.StatusCode) ?? nameof(StatusCode.Unknown);
+#endif
+
+        return status.DebugException != null
+            ? $"Status(StatusCode=\"{statusCode}\", DebugException=\"{status.DebugException.GetType().Name}\")"
+            : $"Status(StatusCode=\"{statusCode}\")";
+    }
 
     private static string RedactEndpointUri(Uri endpoint)
     {
