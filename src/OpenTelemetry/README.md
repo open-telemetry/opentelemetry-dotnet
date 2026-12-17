@@ -98,11 +98,12 @@ reflected in this metric. When present:
   lost.
 
 > [!NOTE]
-> Sampling affects `otel.sdk.processor.span.processed` as follows. Spans dropped
-> by the sampler (`DROP`) are not counted, because span processors are not
-> invoked for them at all. Spans sampled as `RECORD_ONLY` are counted as
-> successfully processed because they do reach the processor and by design are
-> never handed to an exporter.
+> Only sampled spans are counted by `otel.sdk.processor.span.processed` for the
+> Simple and Batching span processors. Spans dropped by the sampler (`DROP`) are
+> not counted, because span processors are not invoked for them at all. Spans
+> sampled as `RECORD_ONLY` do reach the processor but are never handed to an
+> exporter, so they are also not counted, either during normal operation or
+> after shutdown.
 
 ## Troubleshooting
 
@@ -131,7 +132,8 @@ See the [troubleshooting guide](../../docs/troubleshooting/README.md) for setup
 examples using environment variables, `appsettings.json`, or code, along with
 the full options reference, runtime configuration changes, and guidance on
 reading and sharing diagnostic output. It also covers the legacy
-`OTEL_DIAGNOSTICS.json` configuration mechanism.
+`OTEL_DIAGNOSTICS.json` configuration mechanism, which is superseded by these
+options and will be removed in a future major version.
 
 ## References
 

@@ -6,6 +6,156 @@ Notes](../../RELEASENOTES.md).
 
 ## Unreleased
 
+## 1.22.0
+
+Released 2026-Dec-14
+
+## 1.22.0-rc.2
+
+Released 2026-Dec-14
+
+* Fixed `BatchActivityExportProcessor` and `SimpleActivityExportProcessor`
+  counting non-sampled (`RECORD_ONLY`) spans in the experimental
+  `otel.sdk.processor.span.processed` metric.
+  ([#8206](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8206))
+
+## 1.22.0-rc.1
+
+Released 2026-Dec-02
+
+* Self-diagnostics log entries now indent every line after the first and write
+  control characters as `\uXXXX` escapes, so that text in a message can no
+  longer start a line that reads as a separate entry.
+  ([#8145](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8145))
+
+* Fixed `ForceFlush` on batch export processors reporting success before
+  pending exports had finished.
+  ([#8134](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8134))
+
+* Fixed `PeriodicExportingMetricReader` sometimes collecting twice in quick
+  succession when a periodic wait returns early.
+  ([#8161](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8161))
+
+* The self-diagnostics `OTEL_DIAGNOSTICS.json` file being temporarily locked by
+  another process is no longer treated as the file having been removed.
+  ([#8158](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8158))
+
+* Added `Sdk.DefaultTextMapPropagator` to expose the SDK's default
+  `TextMapPropagator`.
+  ([#8129](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8129))
+
+* Improved metric recording resilience to hash collisions between tag values.
+  ([#8167](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8167))
+
+* Fixed the self-diagnostics file sink dropping entries for 30 seconds when
+  the name of its next log file was already in use. It now opens a file with a
+  different name immediately.
+  ([#8159](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8159))
+
+* Fixed the self-diagnostics file sink counting files it did not create
+  towards `MaxRetainedFiles` when their names matched its log file names.
+  Log files written while `MaxRetainedFiles` was `0` (unlimited) are no longer
+  pruned if a positive limit is configured later.
+  ([#8159](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8159))
+
+## 1.21.0
+
+Released 2026-Nov-11
+
+* `OpenTelemetryLoggerOptions` is now bound from the `Logging:OpenTelemetry`
+  configuration section using the configuration binding source generator instead
+  of reflection, making it fully trim and Native AOT compatible. An empty value
+  for a boolean option is now ignored on all target frameworks rather than
+  throwing on some, depending on the version of
+  `Microsoft.Extensions.Configuration.Binder` in use.
+  ([#8100](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8100))
+
+* Fixed the self-diagnostics environment snapshot leaving a dangling comma in a
+  redacted `OTEL_RESOURCE_ATTRIBUTES` value when it contained empty entries.
+  ([#8104](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8104))
+
+## 1.21.0-rc.2
+
+Released 2026-Nov-09
+
+* Fixed an exception when downscaling empty exponential histogram buckets after
+  a reset.
+  ([#8064](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8064))
+
+* Fixed tracing callbacks continuing after provider shutdown or disposal on older
+  target frameworks.
+  ([#8065](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8065))
+
+* Fixed initialization failures when environment variable access is denied.
+  Configuration reloads retain the last successful values when access is denied.
+  ([#8070](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8070))
+
+* Fixed a source, meter or legacy activity name with a trailing line feed
+  matching a wildcard pattern which does not end in a wildcard.
+  ([#8074](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8074))
+
+* Fixed `OTEL_RESOURCE_ATTRIBUTES` values being decoded as form data, which
+  changed a `+` to a space. Values are now only percent-decoded, as defined by
+  the Resource SDK specification.
+  ([#8074](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8074))
+
+* Updated the schema URL of resources created by the SDK to use OpenTelemetry
+  Semantic Conventions version `1.45.0`.
+  ([#8079](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8079))
+
+* Added support for batching the metric points exported by
+  `PeriodicExportingMetricReader`. When a maximum export batch size is set,
+  using the new constructor overload or
+  `PeriodicExportingMetricReaderOptions.MaxExportBatchSize`, the metric
+  points of each collection are split into batches of at most that many
+  metric points, even if that splits up the metric points of a single
+  metric. The batches are exported serially with the export timeout
+  applying to each export. It can also be configured with the
+  `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` environment variable.
+  ([#8053](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8053))
+
+* Fixed `PeriodicExportingMetricReader` exporting a collection which was still
+  in progress when `Shutdown()` timed out to its exporter after the exporter
+  had been shut down.
+  ([#8053](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8053))
+
+* Fixed `PeriodicExportingMetricReader` not making its final collection when
+  `Shutdown()` was called before its background task had started running on
+  platforms where threading is not available, such as browsers.
+  ([#8053](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8053))
+
+* `OTEL_DIAGNOSTICS.json` now uses the `SelfDiagnosticsOptions` pipeline,
+  adding configuration warnings and a redacted environment snapshot to each
+  file's preamble. `Verbose` and `LogAlways` also log loaded assemblies.
+  File-open failures are reported on standard error.
+  ([#7997](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7997))
+
+* **Breaking Change** `OTEL_DIAGNOSTICS.json` now writes rolling
+  `otel-dotnet-*.log` files in the standard entry format instead of a circular
+  `{executable}.{pid}.log` file. `FileSize` is split evenly across two
+  retained files, so total disk usage stays close to the configured limit.
+  `FormatMessage` is now ignored; messages are always formatted.
+  Provider-configured sinks, including those enabled through environment
+  variables, override the JSON configuration with a warning event. Writes are
+  asynchronous and may drop entries when the bounded queue fills.
+  ([#7997](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7997))
+
+* Added `Sampler.Shutdown` and the overridable `Sampler.OnShutdown` to allow
+  samplers to release resources, as described in the
+  [specification](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/trace/sdk.md#shutdown-1).
+  `TracerProvider` now calls `Shutdown` on its sampler when it is shut down or
+  disposed, and `ParentBasedSampler` and `AlwaysRecordSampler` call `Shutdown`
+  on the samplers they delegate to.
+  ([#8060](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8060))
+
+* The `TracerProvider` now disposes of its sampler after its listener has
+  stopped calling the sampler, rather than before the processors are shut down.
+  ([#8060](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8060))
+
+## 1.21.0-rc.1
+
+Released 2026-Oct-28
+
 * Fixed a race in the self-diagnostics sink dispatcher where disposing it
   while its pump thread was exiting could throw `ArgumentNullException` on
   .NET Framework.
@@ -42,6 +192,20 @@ Notes](../../RELEASENOTES.md).
   creation of a new `MetricPoint` could export a `MetricPoint` that was not yet
   fully initialized, could case a `NullReferenceException` when enumerating `Tags`.
   ([#8018](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8018))
+
+* **Breaking Change** Dropped support for `net8.0` and `net9.0`.
+  ([#6899](https://github.com/open-telemetry/opentelemetry-dotnet/pull/6899))
+
+* Add support for .NET 11.0.
+  ([#6899](https://github.com/open-telemetry/opentelemetry-dotnet/pull/6899))
+
+* Added support for enabling `ActivitySource`s from configuration using the
+  `Microsoft.Extensions.Diagnostics` tracing APIs introduced in .NET 11 (for
+  example, `services.AddTracing(b => b.AddConfiguration(section))`).
+  Activities from sources enabled this way are processed by the OpenTelemetry
+  `TracerProvider` registered through `AddOpenTelemetry().WithTracing()`.
+  Not supported when targeting `net10.0`.
+  ([#6899](https://github.com/open-telemetry/opentelemetry-dotnet/pull/6899))
 
 ## 1.20.1
 

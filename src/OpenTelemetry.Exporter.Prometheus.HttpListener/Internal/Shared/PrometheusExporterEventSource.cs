@@ -115,4 +115,48 @@ internal sealed class PrometheusExporterEventSource : EventSource, IConfiguratio
     [Event(13, Message = "Unsupported attribute type '{0}' for '{1}'. Attribute will not be exported.", Level = EventLevel.Warning)]
     public void UnsupportedAttributeType(string type, string key)
         => this.WriteEvent(13, type, key);
+
+    [Event(
+        14,
+        Message = "Metrics scrape response abandoned to free a response buffer for another scrape.",
+        Level = EventLevel.Warning)]
+    public void ScrapeAbandoned()
+        => this.WriteEvent(14);
+
+    [Event(
+        15,
+        Message = "Dropped {0} series from the scrape response, such as those of metric '{1}', because they have the same name and labels as a series that was already written. This can be caused by gauges with tag names that are the same once escaped or tag values that are empty, or by metrics of different meters when scope information is disabled. The points of a counter or histogram that are the same series are added together instead.",
+        Level = EventLevel.Warning)]
+    public void DuplicateSeriesDropped(int count, string firstMetricName)
+        => this.WriteEvent(15, count, firstMetricName);
+
+    [Event(
+        16,
+        Message = "Dropping metric family '{0}' because its name is that of a sample which is written for metric family '{1}'.",
+        Level = EventLevel.Warning)]
+    public void ConflictingSampleName(string metricName, string generatedFor)
+        => this.WriteEvent(16, metricName, generatedFor);
+
+    [NonEvent]
+    public void AcceptRequestFailed(Exception ex)
+    {
+        if (this.IsEnabled(EventLevel.Error, EventKeywords.All))
+        {
+            this.AcceptRequestFailed(ex.ToInvariantString());
+        }
+    }
+
+    [Event(
+        17,
+        Message = "Failed to accept a scrape request, the listener will continue to accept requests: '{0}'",
+        Level = EventLevel.Error)]
+    public void AcceptRequestFailed(string exception)
+        => this.WriteEvent(17, exception);
+
+    [Event(
+        18,
+        Message = "Dropped {1} metrics from the scrape response, such as metric '{0}', because they do not fit in the configured maximum response size of {2} bytes, or because their tags are too large to be serialized. This can be caused by a very large number of time series or by very long tag values. Increase MaxScrapeResponseSizeBytes if the response is too large, or reduce the number of series or the length of their tag values.",
+        Level = EventLevel.Error)]
+    public void MetricsDroppedFromResponse(string firstMetricName, int count, int maxScrapeResponseSizeBytes)
+        => this.WriteEvent(18, firstMetricName, count, maxScrapeResponseSizeBytes);
 }

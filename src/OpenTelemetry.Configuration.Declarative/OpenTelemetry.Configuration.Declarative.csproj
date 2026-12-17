@@ -20,11 +20,13 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Configuration" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
-    <PackageReference Include="YamlDotNet" VersionOverride="[18.1.0,)" />
+    <PackageReference Include="YamlDotNet" VersionOverride="[18.1.1,)" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\OpenTelemetry\OpenTelemetry.csproj" />
+    <!-- TODO: Remove this reference once exporters ship their own component providers. See https://github.com/open-telemetry/opentelemetry-dotnet/issues/7824 -->
+    <ProjectReference Include="..\OpenTelemetry.Exporter.Console\OpenTelemetry.Exporter.Console.csproj" />
   </ItemGroup>
 
   <ItemGroup>

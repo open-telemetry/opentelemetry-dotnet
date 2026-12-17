@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using OpenTelemetry.Exporter.Prometheus.Serialization;
 using OpenTelemetry.Metrics;
@@ -21,6 +22,8 @@ public sealed partial class PrometheusSerializerTests
 {
     internal static readonly VerifySettings VerifySettings = CreateVerifySettings();
     private static readonly int[] LabelValueArrayCase = [1, 2, 3];
+    private static readonly string[] LabelValueOversizedArrayCase = ["0123456789", "0123456789", "0123456789", "0123456789"];
+    private static readonly string[] LabelValueBoundaryArrayCase = ["0123456789012345678901234567890123"];
     private static readonly byte[] LabelValueByteArrayCase = [1, 2, 3];
 
     public static TheoryData<string> EscapingSchemes =>
@@ -103,6 +106,8 @@ public sealed partial class PrometheusSerializerTests
         { 1.5d, "1.5" },
         { new Guid("12345678-1234-1234-1234-1234567890ab"), "12345678-1234-1234-1234-1234567890ab" },
         { new Version(1, 2, 3), "1.2.3" },
+        { new ThrowingValue(), string.Empty },
+        { new ThrowingFormattableValue(), string.Empty },
         { new DateTime(2024, 5, 6, 7, 8, 9, DateTimeKind.Utc), "05/06/2024 07:08:09" },
         { new DateTimeOffset(2024, 5, 6, 7, 8, 9, TimeSpan.FromHours(2)), "05/06/2024 07:08:09 +02:00" },
         { TimeSpan.FromTicks(1234567890), "00:02:03.4567890" },
@@ -457,6 +462,867 @@ public sealed partial class PrometheusSerializerTests
         var output = Encoding.UTF8.GetString(buffer, 0, cursor);
 
         await Verify(output, "txt", VerifySettings).UseParameters(useOpenMetrics);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteMetricAddsUpPointsWithTagKeysThatCollideOnceEscaped(bool useOpenMetrics)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        var counter = meter.CreateCounter<int>("test_counter");
+        counter.Add(1, new KeyValuePair<string, object?>("a.b", "value"));
+        counter.Add(2, new KeyValuePair<string, object?>("a_b", "value"));
+        counter.Add(4, new KeyValuePair<string, object?>("a_b", "other"));
+
+        provider.ForceFlush();
+
+        var series = new SeriesRegistry();
+        var cursor = WriteMetric(buffer, 0, metrics.Single(), useOpenMetrics, series: series);
+        var output = Encoding.UTF8.GetString(buffer, 0, cursor);
+
+        // The two points that are the same series are written as one, with the sum of their values.
+        var samples = GetSampleLines(output, "test_counter_total");
+
+        Assert.Equal(2, samples.Count);
+        Assert.Single(samples, line => line.Contains("a_b=\"value\"", StringComparison.Ordinal) && line.EndsWith(" 3", StringComparison.Ordinal));
+        Assert.Single(samples, line => line.Contains("a_b=\"other\"", StringComparison.Ordinal) && line.EndsWith(" 4", StringComparison.Ordinal));
+        Assert.Equal(0, series.DroppedCount);
+    }
+
+    [Theory]
+    [InlineData("__name__", false)]
+    [InlineData("__name__", true)]
+    [InlineData("_._name_._", false)]
+    [InlineData("_._name_._", true)]
+    public void WriteMetricDoesNotWriteTagsWithTheNameOfTheMetricNameLabel(string key, bool useOpenMetrics)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        meter.CreateCounter<int>("test_counter").Add(1, new KeyValuePair<string, object?>(key, "up"), new KeyValuePair<string, object?>("x", "1"));
+        meter.CreateGauge<int>("test_gauge").Record(2, new KeyValuePair<string, object?>("x", "1"), new KeyValuePair<string, object?>(key, "up"));
+        meter.CreateHistogram<double>("test_histogram").Record(18, new KeyValuePair<string, object?>(key, "up"), new KeyValuePair<string, object?>("x", "1"));
+
+        provider.ForceFlush();
+
+        IReadOnlyList<KeyValuePair<string, object>> resourceConstantLabels = [new(key, "up")];
+
+        var output = new StringBuilder();
+
+        foreach (var metric in metrics)
+        {
+            var cursor = WriteMetric(buffer, 0, metric, useOpenMetrics, resourceConstantLabels: resourceConstantLabels);
+            output.Append(Encoding.UTF8.GetString(buffer, 0, cursor));
+        }
+
+        // The name of a metric is the value of its "__name__" label, so a sample with a tag of that name would have two names.
+        var samples = output
+            .ToString()
+            .Split('\n')
+            .Where(line => line.Length > 0 && line[0] != '#')
+            .ToList();
+
+        Assert.NotEmpty(samples);
+        Assert.All(samples, line => Assert.DoesNotContain("__name__", line, StringComparison.Ordinal));
+        Assert.All(samples, line => Assert.Contains("x=\"1\"", line, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteMetricAddsUpPointsWhichOnlyDifferByATagWithTheNameOfTheMetricNameLabel(bool useOpenMetrics)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        var counter = meter.CreateCounter<int>("test_counter");
+        counter.Add(1, new KeyValuePair<string, object?>("__name__", "up"));
+        counter.Add(2, new KeyValuePair<string, object?>("__name__", "down"));
+        counter.Add(4, new KeyValuePair<string, object?>("x", "1"));
+
+        provider.ForceFlush();
+
+        var series = new SeriesRegistry();
+        var cursor = WriteMetric(buffer, 0, metrics.Single(), useOpenMetrics, series: series);
+        var output = Encoding.UTF8.GetString(buffer, 0, cursor);
+
+        // The tag is not written, so the two points which have it are the same series, and are written as one.
+        var samples = GetSampleLines(output, "test_counter_total");
+
+        Assert.Equal(2, samples.Count);
+        Assert.Single(samples, line => line.Contains("x=\"1\"", StringComparison.Ordinal) && line.EndsWith(" 4", StringComparison.Ordinal));
+        Assert.Single(samples, line => !line.Contains("x=\"1\"", StringComparison.Ordinal) && line.EndsWith(" 3", StringComparison.Ordinal));
+        Assert.DoesNotContain("__name__", output, StringComparison.Ordinal);
+        Assert.Equal(0, series.DroppedCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteMetricDropsSeriesOfMetricsFromDifferentMetersWhenScopeInfoIsSuppressed(bool useOpenMetrics)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var firstMeter = new Meter(nameof(this.WriteMetricDropsSeriesOfMetricsFromDifferentMetersWhenScopeInfoIsSuppressed) + ".first");
+        using var secondMeter = new Meter(nameof(this.WriteMetricDropsSeriesOfMetricsFromDifferentMetersWhenScopeInfoIsSuppressed) + ".second");
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(firstMeter.Name)
+            .AddMeter(secondMeter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        firstMeter.CreateCounter<int>("test_counter").Add(1, new KeyValuePair<string, object?>("key", "value"));
+        secondMeter.CreateCounter<int>("test_counter").Add(2, new KeyValuePair<string, object?>("key", "value"));
+        secondMeter.CreateCounter<int>("test_counter").Add(3, new KeyValuePair<string, object?>("key", "unique"));
+
+        provider.ForceFlush();
+
+        var series = new SeriesRegistry();
+        var cursor = 0;
+
+        foreach (var metric in metrics.OrderBy(m => m.MeterName, StringComparer.Ordinal))
+        {
+            cursor = WriteMetric(buffer, cursor, metric, useOpenMetrics, suppressScopeInfo: true, series: series);
+        }
+
+        var output = Encoding.UTF8.GetString(buffer, 0, cursor);
+
+        Assert.Equal(2, CountSamples(output, "test_counter_total"));
+        Assert.Contains("key=\"unique\"", output, StringComparison.Ordinal);
+        Assert.Equal(1, series.DroppedCount);
+
+        // Without the registry, the series is written twice.
+        cursor = 0;
+
+        foreach (var metric in metrics.OrderBy(m => m.MeterName, StringComparer.Ordinal))
+        {
+            cursor = WriteMetric(buffer, cursor, metric, useOpenMetrics, suppressScopeInfo: true);
+        }
+
+        Assert.Equal(3, CountSamples(Encoding.UTF8.GetString(buffer, 0, cursor), "test_counter_total"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteMetricDropsHistogramsWithTheSameSeries(bool useOpenMetrics)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var firstMeter = new Meter(nameof(this.WriteMetricDropsHistogramsWithTheSameSeries) + ".first");
+        using var secondMeter = new Meter(nameof(this.WriteMetricDropsHistogramsWithTheSameSeries) + ".second");
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(firstMeter.Name)
+            .AddMeter(secondMeter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        firstMeter.CreateHistogram<double>("test_histogram").Record(10, new KeyValuePair<string, object?>("key", "value"));
+        secondMeter.CreateHistogram<double>("test_histogram").Record(20, new KeyValuePair<string, object?>("key", "value"));
+        secondMeter.CreateHistogram<double>("test_histogram").Record(30, new KeyValuePair<string, object?>("key", "unique"));
+
+        provider.ForceFlush();
+
+        var series = new SeriesRegistry();
+        var cursor = 0;
+
+        foreach (var metric in metrics.OrderBy(m => m.MeterName, StringComparer.Ordinal))
+        {
+            cursor = WriteMetric(buffer, cursor, metric, useOpenMetrics, suppressScopeInfo: true, series: series);
+        }
+
+        var output = Encoding.UTF8.GetString(buffer, 0, cursor);
+
+        Assert.Equal(2, CountSamples(output, "test_histogram_count"));
+        Assert.Equal(2, CountSamples(output, "test_histogram_sum"));
+        Assert.Equal(1, series.DroppedCount);
+        Assert.Contains("test_histogram_sum{key=\"value\"} 10", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("test_histogram_sum{key=\"value\"} 20", output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteMetricAddsUpPointsWithTheSameLabelsInADifferentOrderOnceEscaped(bool useOpenMetrics)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        // The tags are sorted by their key, so once the keys are escaped the labels of the two points are in a different order.
+        var counter = meter.CreateCounter<int>("test_counter");
+        counter.Add(1, new KeyValuePair<string, object?>("a.b", "1"), new KeyValuePair<string, object?>("aZ", "2"));
+        counter.Add(2, new KeyValuePair<string, object?>("a_b", "1"), new KeyValuePair<string, object?>("aZ", "2"));
+
+        provider.ForceFlush();
+
+        var series = new SeriesRegistry();
+        var cursor = WriteMetric(buffer, 0, metrics.Single(), useOpenMetrics, suppressScopeInfo: true, series: series);
+        var output = Encoding.UTF8.GetString(buffer, 0, cursor);
+
+        Assert.Single(GetSampleLines(output, "test_counter_total"), line => line.EndsWith(" 3", StringComparison.Ordinal));
+        Assert.Equal(0, series.DroppedCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteMetricAddsUpHistogramsWithoutBucketsWithTheSameSeries(bool useOpenMetrics)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddView("test_histogram", new ExplicitBucketHistogramConfiguration { Boundaries = [] })
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        var histogram = meter.CreateHistogram<double>("test_histogram");
+        histogram.Record(1, new KeyValuePair<string, object?>("a.b", "value"));
+        histogram.Record(2, new KeyValuePair<string, object?>("a_b", "value"));
+        histogram.Record(3, new KeyValuePair<string, object?>("a_b", "other"));
+
+        provider.ForceFlush();
+
+        var series = new SeriesRegistry();
+        var cursor = WriteMetric(buffer, 0, metrics.Single(), useOpenMetrics, suppressScopeInfo: true, series: series);
+        var output = Encoding.UTF8.GetString(buffer, 0, cursor);
+
+        // Without any buckets, the series of the histogram are those of its sum and count.
+        Assert.Empty(GetSampleLines(output, "test_histogram_bucket"));
+        Assert.Equal(2, GetSampleLines(output, "test_histogram_sum").Count);
+        Assert.Equal(2, GetSampleLines(output, "test_histogram_count").Count);
+        Assert.Single(GetSampleLines(output, "test_histogram_sum"), line => line.Contains("a_b=\"value\"", StringComparison.Ordinal) && line.EndsWith(" 3", StringComparison.Ordinal));
+        Assert.Single(GetSampleLines(output, "test_histogram_count"), line => line.Contains("a_b=\"value\"", StringComparison.Ordinal) && line.EndsWith(" 2", StringComparison.Ordinal));
+        Assert.Single(GetSampleLines(output, "test_histogram_count"), line => line.Contains("a_b=\"other\"", StringComparison.Ordinal) && line.EndsWith(" 1", StringComparison.Ordinal));
+        Assert.Equal(0, series.DroppedCount);
+    }
+
+    [Theory]
+    [InlineData(false, "", false)]
+    [InlineData(false, "", true)]
+    [InlineData(false, null, false)]
+    [InlineData(false, null, true)]
+    [InlineData(true, "", false)]
+    [InlineData(true, "", true)]
+    [InlineData(true, null, false)]
+    [InlineData(true, null, true)]
+    public void WriteMetricAddsUpPointsWithAnEmptyTagValueToThoseWithoutTheTag(bool useOpenMetrics, string? value, bool valueFirst)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        var counter = meter.CreateCounter<long>("test_counter");
+        var upDownCounter = meter.CreateUpDownCounter<double>("test_up_down_counter");
+        var histogram = meter.CreateHistogram<double>("test_histogram");
+        var gauge = meter.CreateGauge<long>("test_gauge");
+
+        void Record(bool withTag, long amount)
+        {
+            var tags = new TagList { { "method", "password" } };
+
+            if (withTag)
+            {
+                tags.Add("app.build", value);
+            }
+
+            counter.Add(amount, tags);
+            upDownCounter.Add(amount, tags);
+            histogram.Record(amount, tags);
+            gauge.Record(amount, tags);
+        }
+
+        // The order that the points are created in decides which is first, and neither should be lost.
+        if (valueFirst)
+        {
+            Record(withTag: true, 10);
+            Record(withTag: false, 20);
+        }
+        else
+        {
+            Record(withTag: false, 20);
+            Record(withTag: true, 10);
+        }
+
+        // A point with a different tag is its own series
+        counter.Add(5, new KeyValuePair<string, object?>("method", "password"), new KeyValuePair<string, object?>("app.build", "7"));
+
+        provider.ForceFlush();
+
+        var series = new SeriesRegistry();
+        var cursor = 0;
+
+        foreach (var metric in metrics)
+        {
+            cursor = WriteMetric(buffer, cursor, metric, useOpenMetrics, suppressScopeInfo: true, series: series);
+        }
+
+        var output = Encoding.UTF8.GetString(buffer, 0, cursor);
+
+        var counterSamples = GetSampleLines(output, "test_counter_total");
+        Assert.Equal(2, counterSamples.Count);
+        Assert.Single(counterSamples, line => line.Contains("app_build=\"7\"", StringComparison.Ordinal) && line.EndsWith(" 5", StringComparison.Ordinal));
+        Assert.Single(counterSamples, line => !line.Contains("app_build", StringComparison.Ordinal) && line.EndsWith(" 30", StringComparison.Ordinal));
+
+        Assert.Single(GetSampleLines(output, "test_up_down_counter"), line => line.EndsWith(" 30", StringComparison.Ordinal));
+
+        Assert.Single(GetSampleLines(output, "test_histogram_count"), line => line.EndsWith(" 2", StringComparison.Ordinal));
+        Assert.Single(GetSampleLines(output, "test_histogram_sum"), line => line.EndsWith(" 30", StringComparison.Ordinal));
+
+        // The buckets are cumulative, with the point that has the value in the bucket of 10 and the other in that of 25.
+        var buckets = GetSampleLines(output, "test_histogram_bucket");
+        Assert.Single(buckets, line => line.Contains($"le=\"{(useOpenMetrics ? "5.0" : "5")}\"", StringComparison.Ordinal) && line.EndsWith(" 0", StringComparison.Ordinal));
+        Assert.Single(buckets, line => line.Contains($"le=\"{(useOpenMetrics ? "10.0" : "10")}\"", StringComparison.Ordinal) && line.EndsWith(" 1", StringComparison.Ordinal));
+        Assert.Single(buckets, line => line.Contains($"le=\"{(useOpenMetrics ? "25.0" : "25")}\"", StringComparison.Ordinal) && line.EndsWith(" 2", StringComparison.Ordinal));
+        Assert.Single(buckets, line => line.Contains("le=\"+Inf\"", StringComparison.Ordinal) && line.EndsWith(" 2", StringComparison.Ordinal));
+
+        // The values of a gauge cannot be added up, so only the first is written, and the other is dropped.
+        Assert.Single(GetSampleLines(output, "test_gauge"));
+        Assert.Equal(1, series.DroppedCount);
+        Assert.Equal("test_gauge", series.FirstDroppedMetricName);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteMetricAddsUpPointsWithATotalThatIsMoreThanALongCanBe(bool useOpenMetrics)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        var counter = meter.CreateCounter<long>("test_counter");
+        counter.Add(long.MaxValue, new KeyValuePair<string, object?>("method", "a"), new KeyValuePair<string, object?>("k", string.Empty));
+        counter.Add(1, new KeyValuePair<string, object?>("method", "a"));
+
+        // The total is more than a long can be after the second point, but is less again after the third.
+        var upDownCounter = meter.CreateUpDownCounter<long>("test_up_down_counter");
+        upDownCounter.Add(long.MaxValue, new KeyValuePair<string, object?>("method", "a"), new KeyValuePair<string, object?>("k", string.Empty));
+        upDownCounter.Add(1, new KeyValuePair<string, object?>("method", "a"), new KeyValuePair<string, object?>("k", null));
+        upDownCounter.Add(-long.MaxValue, new KeyValuePair<string, object?>("method", "a"));
+
+        provider.ForceFlush();
+
+        var series = new SeriesRegistry();
+        var cursor = 0;
+
+        foreach (var metric in metrics)
+        {
+            cursor = WriteMetric(buffer, cursor, metric, useOpenMetrics, suppressScopeInfo: true, series: series);
+        }
+
+        var output = Encoding.UTF8.GetString(buffer, 0, cursor);
+
+        // The total is written as a floating-point number, instead of wrapping around to a negative integer.
+        var sample = Assert.Single(GetSampleLines(output, "test_counter_total"));
+        var value = double.Parse(sample.Split(' ').Last(), CultureInfo.InvariantCulture);
+
+        Assert.Equal(Math.Pow(2, 63), value);
+
+        // The total is exact, and so is an integer, when it is not more than a long can be.
+        Assert.Single(GetSampleLines(output, "test_up_down_counter"), line => line.EndsWith(" 1", StringComparison.Ordinal));
+        Assert.Equal(0, series.DroppedCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteMetricDoesNotKeepTheSeriesOfAnotherMetricWhenAddingUpPoints(bool histogram)
+    {
+        var metrics = new List<Metric>();
+
+        using var firstMeter = new Meter(nameof(this.WriteMetricDoesNotKeepTheSeriesOfAnotherMetricWhenAddingUpPoints) + ".first");
+        using var secondMeter = new Meter(nameof(this.WriteMetricDoesNotKeepTheSeriesOfAnotherMetricWhenAddingUpPoints) + ".second");
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(firstMeter.Name)
+            .AddMeter(secondMeter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        var count = histogram ? 4 : 12;
+        var padding = new string('x', histogram ? 1024 : 4096);
+
+        // The meters have the same series, which are the same series once the scope information is suppressed
+        foreach (var meter in new[] { firstMeter, secondMeter })
+        {
+            var counter = meter.CreateCounter<long>("test_counter");
+            var histogramInstrument = meter.CreateHistogram<double>("test_histogram");
+
+            for (var i = 0; i < count; i++)
+            {
+                var tag = new KeyValuePair<string, object?>("method", i.ToString(CultureInfo.InvariantCulture) + padding);
+
+                if (histogram)
+                {
+                    histogramInstrument.Record(1, tag);
+                }
+                else
+                {
+                    counter.Add(1, tag);
+                }
+            }
+        }
+
+        provider.ForceFlush();
+
+        var name = histogram ? "test_histogram" : "test_counter";
+        var ordered = metrics.Where(m => m.Name == name).OrderBy(m => m.MeterName, StringComparer.Ordinal).ToList();
+
+        Assert.Equal(2, ordered.Count);
+
+        // The buffer has room for the series of the first metric, and for half of what it takes to keep them again, which
+        // they are not as the series of the second metric are dropped, so there is no need for that.
+        var length = WriteMetric(new byte[4 * 1024 * 1024], 0, ordered[0], useOpenMetrics: false, suppressScopeInfo: true);
+        var buffer = new byte[length + (count * padding.Length / 2)];
+
+        var series = new SeriesRegistry();
+        var cursor = 0;
+
+        foreach (var metric in ordered)
+        {
+            cursor = WriteMetric(buffer, cursor, metric, useOpenMetrics: false, suppressScopeInfo: true, series: series);
+        }
+
+        var output = Encoding.UTF8.GetString(buffer, 0, cursor);
+
+        Assert.Equal(count, CountSamples(output, histogram ? "test_histogram_count" : "test_counter_total"));
+        Assert.Equal(count, series.DroppedCount);
+    }
+
+#if NET
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteMetricDoesNotBufferBucketsForDroppedSeries(bool useOpenMetrics)
+    {
+        const int SeriesCount = 512;
+        var metrics = new List<Metric>();
+        using var firstMeter = CreateMeter();
+        using var secondMeter = CreateMeter(firstMeter.Name + ".other");
+        var boundaries = Enumerable.Range(1, 500).Select(i => (double)i).ToArray();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(firstMeter.Name, secondMeter.Name)
+            .AddView(instrument => new ExplicitBucketHistogramConfiguration
+            {
+                Boundaries = instrument.Meter == firstMeter ? [] : boundaries,
+            })
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        var firstHistogram = firstMeter.CreateHistogram<double>("test_histogram");
+        var secondHistogram = secondMeter.CreateHistogram<double>("test_histogram");
+        for (var i = 0; i < SeriesCount; i++)
+        {
+            var tag = new KeyValuePair<string, object?>("id", i.ToString(CultureInfo.InvariantCulture));
+            firstHistogram.Record(1, tag);
+            secondHistogram.Record(1, tag);
+        }
+
+        provider.ForceFlush();
+
+        // The sum-only histogram fits. The overlapping histogram must be dropped without buffering its buckets.
+        var firstMetric = Assert.Single(metrics, metric => metric.MeterName == firstMeter.Name);
+        var secondMetric = Assert.Single(metrics, metric => metric.MeterName == secondMeter.Name);
+        var buffer = new byte[85000];
+        var series = new SeriesRegistry();
+        var cursor = WriteMetric(buffer, 0, firstMetric, useOpenMetrics, suppressScopeInfo: true, series: series);
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+        _ = WriteMetric(buffer, cursor, secondMetric, useOpenMetrics, suppressScopeInfo: true, series: series);
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+
+        // Buffering 512 lists of 501 bucket counts would allocate more than 4 MB.
+        Assert.InRange(allocated, 0, 2 * 1024 * 1024);
+        Assert.Equal(SeriesCount, series.DroppedCount);
+    }
+#endif
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void WriteMetricDoesNotKeepMoreThanTheBufferCanHoldWhenAddingUpPoints(bool histogram, bool manyBuckets)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+
+        var builder = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics);
+
+        if (manyBuckets)
+        {
+            // Many buckets for each series, which have short labels, so it is their counts that there are many of
+            builder = builder.AddView(
+                "test_histogram",
+                new ExplicitBucketHistogramConfiguration { Boundaries = Enumerable.Range(1, 500).Select(i => (double)i).ToArray() });
+        }
+
+        using var provider = builder.Build();
+
+        var counter = meter.CreateCounter<long>("test_counter");
+        var histogramInstrument = meter.CreateHistogram<double>("test_histogram");
+
+        void RecordPoint(params KeyValuePair<string, object?>[] tags)
+        {
+            if (histogram)
+            {
+                histogramInstrument.Record(1, tags);
+            }
+            else
+            {
+                counter.Add(1, tags);
+            }
+        }
+
+        // Two points that are the same series, followed by many that are not and that are too many to be written
+        RecordPoint(new KeyValuePair<string, object?>("method", "a"));
+        RecordPoint(new KeyValuePair<string, object?>("method", "a"), new KeyValuePair<string, object?>("k", string.Empty));
+
+        var padding = manyBuckets ? string.Empty : new string('x', 4096);
+
+        for (var i = 0; i < 1000; i++)
+        {
+            RecordPoint(new KeyValuePair<string, object?>("method", i.ToString(CultureInfo.InvariantCulture) + padding));
+        }
+
+        provider.ForceFlush();
+
+#if NET
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+#endif
+
+        var exception = Record.Exception(() => WriteMetric(buffer, 0, metrics.Single(), useOpenMetrics: false, suppressScopeInfo: true, series: new SeriesRegistry()));
+
+#if NET
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+#endif
+
+        // The buffer is too small for the points, which is the same as when it is too small for any other, so it is grown by the caller.
+        Assert.True(exception is IndexOutOfRangeException or ArgumentException);
+
+#if NET
+        // Keeping the series of all of the points would need 1,000 times a string of 8 KB, or the 500 counts of the buckets of each,
+        // but those of the buffer are all that are kept.
+        Assert.InRange(allocated, 0, 2 * 1024 * 1024);
+#endif
+    }
+
+    [Theory]
+    [InlineData(new[] { "a.b", "a_b" }, true)]
+    [InlineData(new[] { "a.b", "aZ", "a_b" }, true)]
+    [InlineData(new[] { "a b", "a_b" }, true)]
+    [InlineData(new[] { "a.b", "a.c" }, false)]
+    [InlineData(new[] { "a_b", "c_d" }, false)]
+    [InlineData(new[] { "a.b" }, false)]
+    public void HasCollidingTagKeysIsTrueWhenKeysAreTheSameOnceEscaped(string[] keys, bool expected)
+    {
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        meter.CreateCounter<int>("test_counter").Add(1);
+
+        provider.ForceFlush();
+
+        var tracker = new TagKeyTracker();
+        var index = 0;
+
+        foreach (var key in keys ?? [])
+        {
+            tracker.Observe(index++, key, 1);
+        }
+
+        Assert.Equal(expected, TextFormatSerializer.PrometheusV1.HasCollidingTagKeys(tracker, metrics.Single()));
+    }
+
+    [Fact]
+    public void HasCollidingTagKeysIsTrueForTheKeyOfAHistogramWhichIsNotWritten()
+    {
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        meter.CreateHistogram<double>("test_histogram").Record(1);
+        meter.CreateCounter<int>("test_counter").Add(1);
+
+        provider.ForceFlush();
+
+        var tracker = new TagKeyTracker();
+
+        tracker.Observe(0, "le", "5000");
+
+        // The label of a bucket is not written for a tag that has its name, so a point with the tag has the same series as one without it.
+        Assert.True(TextFormatSerializer.PrometheusV1.HasCollidingTagKeys(tracker, metrics.Single(m => m.Name == "test_histogram")));
+        Assert.False(TextFormatSerializer.PrometheusV1.HasCollidingTagKeys(tracker, metrics.Single(m => m.Name == "test_counter")));
+    }
+
+    [Theory]
+    [InlineData("__name__")]
+    [InlineData("_._name_._")]
+    public void HasCollidingTagKeysIsTrueForTheKeyOfTheMetricNameLabelWhichIsNotWritten(string key)
+    {
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        meter.CreateHistogram<double>("test_histogram").Record(1);
+        meter.CreateCounter<int>("test_counter").Add(1);
+
+        provider.ForceFlush();
+
+        var tracker = new TagKeyTracker();
+
+        tracker.Observe(0, key, "up");
+
+        // The label of the name of a metric is not written for a tag that has its name, so a point with the tag has the same series as one without it.
+        Assert.True(TextFormatSerializer.PrometheusV1.HasCollidingTagKeys(tracker, metrics.Single(m => m.Name == "test_histogram")));
+        Assert.True(TextFormatSerializer.PrometheusV1.HasCollidingTagKeys(tracker, metrics.Single(m => m.Name == "test_counter")));
+    }
+
+    [Fact]
+    public void TagKeyTrackerObservesTheDistinctKeysOfTheTagsOfPoints()
+    {
+        var tracker = new TagKeyTracker();
+        var first = new string("key".ToCharArray());
+        var second = new string("key".ToCharArray());
+
+        tracker.Observe(0, first, 1);
+        tracker.Observe(0, first, 2);
+        tracker.Observe(1, "other", "value");
+        tracker.Observe(0, second, 3);
+
+        Assert.Equal(2, tracker.Keys.Count);
+        Assert.False(tracker.HasAmbiguousValues);
+
+        // The same key with values of different types is written as the same label
+        tracker.Observe(0, first, "1");
+
+        Assert.True(tracker.HasAmbiguousValues);
+
+        tracker.Reset();
+
+        Assert.Empty(tracker.Keys);
+        Assert.False(tracker.HasAmbiguousValues);
+
+        // A label without a value is the same as one that does not exist
+        tracker.Observe(0, first, string.Empty);
+
+        Assert.True(tracker.HasAmbiguousValues);
+
+        tracker.Reset();
+
+        // Different arrays are written as the same label value if they have the same items
+        int[] items = [1];
+        tracker.Observe(0, first, items);
+
+        Assert.True(tracker.HasAmbiguousValues);
+    }
+
+    [Fact]
+    public void SeriesRegistryForgetsTheSeriesWhenAFamilyStarts()
+    {
+        var registry = new SeriesRegistry();
+        var buffer = Encoding.UTF8.GetBytes("a{x=\"1\"}");
+
+        Assert.True(registry.TryAdd(buffer, 0, buffer.Length));
+        Assert.False(registry.TryAdd(buffer, 0, buffer.Length));
+
+        registry.RecordDropped("a");
+        registry.StartFamily();
+
+        Assert.Equal(0, registry.Count);
+        Assert.True(registry.TryAdd(buffer, 0, buffer.Length));
+
+        // What was dropped is only forgotten when the response is
+        Assert.Equal(1, registry.DroppedCount);
+
+        registry.Clear();
+
+        Assert.Equal(0, registry.DroppedCount);
+        Assert.Null(registry.FirstDroppedMetricName);
+    }
+
+    [Fact]
+    public void SeriesRegistryDoesNotDependOnTheBufferItsSeriesWereAddedFrom()
+    {
+        var registry = new SeriesRegistry();
+        var buffer = Encoding.UTF8.GetBytes("a_sum{x=\"1\"} 1\n");
+
+        Assert.True(registry.TryAdd(buffer, 0, 12));
+
+        // The buffer is overwritten, as the buffer of a response is when the series that it contained is not written.
+        Array.Clear(buffer, 0, buffer.Length);
+
+        var other = Encoding.UTF8.GetBytes("a_sum{x=\"1\"} 2\n");
+
+        Assert.False(registry.TryAdd(other, 0, 12));
+        Assert.Equal(1, registry.Count);
+    }
+
+    [Fact]
+    public void SeriesRegistryForgetsTheIdentitiesOfSeriesWhichAreRolledBackWhenTheyAreLongerThanTheRest()
+    {
+        var registry = new SeriesRegistry();
+
+        var first = Encoding.UTF8.GetBytes("a{x=\"1\"}");
+        var second = Encoding.UTF8.GetBytes("b{y=\"" + new string('v', 10_000) + "\"}");
+        var third = Encoding.UTF8.GetBytes("c{z=\"3\"}");
+
+        Assert.True(registry.TryAdd(first, 0, first.Length));
+
+        var mark = registry.Mark();
+
+        Assert.True(registry.TryAdd(second, 0, second.Length));
+        Assert.True(registry.TryAdd(third, 0, third.Length));
+
+        registry.Rollback(mark);
+
+        Assert.False(registry.TryAdd(first, 0, first.Length));
+        Assert.True(registry.TryAdd(third, 0, third.Length));
+        Assert.True(registry.TryAdd(second, 0, second.Length));
+        Assert.False(registry.TryAdd(second, 0, second.Length));
+    }
+
+    [Fact]
+    public void SeriesRegistryDropsSeriesThatHaveAlreadyBeenAdded()
+    {
+        var buffer = Encoding.UTF8.GetBytes("a{x=\"1\"}b{x=\"1\"}a{x=\"1\"}a{x=\"2\"}");
+        var registry = new SeriesRegistry();
+
+        Assert.True(registry.TryAdd(buffer, 0, 8));
+        Assert.True(registry.TryAdd(buffer, 8, 8));
+        Assert.False(registry.TryAdd(buffer, 16, 8));
+        Assert.True(registry.TryAdd(buffer, 24, 8));
+        Assert.Equal(3, registry.Count);
+    }
+
+    [Fact]
+    public void SeriesRegistryForgetsSeriesWhenRolledBack()
+    {
+        var buffer = Encoding.UTF8.GetBytes("a{x=\"1\"}b{x=\"1\"}c{x=\"1\"}");
+        var registry = new SeriesRegistry();
+
+        Assert.True(registry.TryAdd(buffer, 0, 8));
+
+        registry.RecordDropped("before");
+
+        var mark = registry.Mark();
+
+        Assert.True(registry.TryAdd(buffer, 8, 8));
+        Assert.True(registry.TryAdd(buffer, 16, 8));
+
+        registry.RecordDropped("after");
+        registry.RecordDropped("after");
+
+        registry.Rollback(mark);
+
+        // What was dropped after the mark is written again, so it is forgotten with the series that were added
+        Assert.Equal(1, registry.DroppedCount);
+        Assert.Equal("before", registry.FirstDroppedMetricName);
+
+        Assert.Equal(1, registry.Count);
+        Assert.False(registry.TryAdd(buffer, 0, 8));
+        Assert.True(registry.TryAdd(buffer, 8, 8));
+        Assert.True(registry.TryAdd(buffer, 16, 8));
+        Assert.False(registry.TryAdd(buffer, 8, 8));
+    }
+
+    [Fact]
+    public void SeriesRegistryDetectsDuplicatesAfterItHasGrown()
+    {
+        var series = Enumerable.Range(0, 5_000).Select(i => "series_" + i.ToString(CultureInfo.InvariantCulture) + "{}").ToList();
+        var buffer = Encoding.UTF8.GetBytes(string.Concat(series));
+        var registry = new SeriesRegistry();
+
+        var offsets = new List<(int Start, int Length)>();
+        var start = 0;
+        var mark = default(SeriesMark);
+
+        foreach (var entry in series)
+        {
+            if (offsets.Count == 2_500)
+            {
+                mark = registry.Mark();
+            }
+
+            offsets.Add((start, entry.Length));
+            Assert.True(registry.TryAdd(buffer, start, entry.Length));
+            start += entry.Length;
+        }
+
+        Assert.Equal(series.Count, registry.Count);
+
+        foreach (var (offset, length) in offsets)
+        {
+            Assert.False(registry.TryAdd(buffer, offset, length));
+        }
+
+        registry.Rollback(mark);
+
+        Assert.Equal(2_500, registry.Count);
+        Assert.False(registry.TryAdd(buffer, offsets[0].Start, offsets[0].Length));
+        Assert.True(registry.TryAdd(buffer, offsets[4_999].Start, offsets[4_999].Length));
+
+        registry.Clear();
+
+        Assert.Equal(0, registry.Count);
+        Assert.True(registry.TryAdd(buffer, offsets[0].Start, offsets[0].Length));
     }
 
     [Theory]
@@ -1398,7 +2264,7 @@ public sealed partial class PrometheusSerializerTests
             TextFormatSerializer.GetNextSerializedTagsBufferSize(TextFormatSerializer.MaxSerializedTagsBufferSize / 2));
 
         // Growth beyond the maximum fails fast rather than allocating without bound.
-        Assert.Throws<InvalidOperationException>(
+        Assert.Throws<SerializedTagsTooLargeException>(
             () => TextFormatSerializer.GetNextSerializedTagsBufferSize((TextFormatSerializer.MaxSerializedTagsBufferSize / 2) + 1));
     }
 
@@ -1697,6 +2563,25 @@ public sealed partial class PrometheusSerializerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteTargetInfoDoesNotWriteAttributesWithTheNameOfTheMetricNameLabel(bool openMetricsRequested)
+    {
+        var buffer = new byte[256];
+        var resource = ResourceBuilder.CreateEmpty()
+            .AddAttributes([new("__name__", "up"), new("service.name", "svc")])
+            .Build();
+
+        var serializer = openMetricsRequested ? (TextFormatSerializer)TextFormatSerializer.OpenMetricsV1 : TextFormatSerializer.PrometheusV1;
+
+        var cursor = serializer.WriteTargetInfo(buffer, 0, resource);
+        var output = Encoding.UTF8.GetString(buffer, 0, cursor);
+
+        Assert.EndsWith("target_info{service_name=\"svc\"} 1\n", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("__name__", output, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(double.NegativeInfinity, "-Inf")]
     [InlineData(-1e10d, "-1e+10")]
     [InlineData(-1e-10d, "-1e-10")]
@@ -1934,6 +2819,225 @@ public sealed partial class PrometheusSerializerTests
         Assert.Equal(expectedValue, Encoding.UTF8.GetString(buffer, 0, cursor));
     }
 
+    [Theory]
+    [InlineData("""{"a":1}""")]
+    [InlineData("TRUNCATED", "a", "012345678901234567890123456789012345678")]
+    [InlineData("TRUNCATED", "a", "0123456789", "b", "0123456789", "c", "0123456789")]
+    [InlineData("TRUNCATED", "a", "\u0001\u0001\u0001\u0001\u0001\u0001\u0001")]
+    public void ToLabelValueStringTruncatesMapWhoseJsonExceedsMaximumLength(string expectedValue, params string[] keysAndValues)
+    {
+        var map = new Dictionary<string, object?> { ["a"] = 1 };
+
+        if (keysAndValues.Length > 0)
+        {
+            map.Clear();
+            for (var i = 0; i < keysAndValues.Length; i += 2)
+            {
+                map[keysAndValues[i]] = keysAndValues[i + 1];
+            }
+        }
+
+        var writer = new PrometheusAnyValueWriter(40);
+
+        Assert.Equal(expectedValue, writer.ToLabelValueString("key", map));
+    }
+
+    [Fact]
+    public void ToLabelValueStringTruncatesArrayWhoseStructuralJsonExceedsMaximumLength()
+    {
+        var writer = new PrometheusAnyValueWriter(40);
+
+        var nestedArrays = new object[20];
+        for (var i = 0; i < nestedArrays.Length; i++)
+        {
+            nestedArrays[i] = Array.Empty<int>();
+        }
+
+        Assert.Equal("TRUNCATED", writer.ToLabelValueString("key", nestedArrays));
+    }
+
+    [Fact]
+    public void ToLabelValueStringTruncatesArrayContainingMapWithOversizedKey()
+    {
+        var writer = new PrometheusAnyValueWriter(40);
+
+        var map = new Dictionary<string, object?> { [new string('k', 1000)] = Array.Empty<int>() };
+
+        Assert.Equal("TRUNCATED", writer.ToLabelValueString("key", new object[] { map }));
+    }
+
+    [Theory]
+    [InlineData(38, """["0123456789012345678901234567890123"]""")]
+    [InlineData(37, "TRUNCATED")]
+    public void ToLabelValueStringTruncatesArrayOnlyWhenClosingTokenExceedsMaximumLength(int maxJsonLength, string expectedValue)
+    {
+        var writer = new PrometheusAnyValueWriter(maxJsonLength);
+
+        Assert.Equal(expectedValue, writer.ToLabelValueString("key", LabelValueBoundaryArrayCase));
+    }
+
+    [Theory]
+    [InlineData(33, """{"a":"0123456789012345678901234"}""")]
+    [InlineData(32, "TRUNCATED")]
+    public void ToLabelValueStringTruncatesMapOnlyWhenClosingTokenExceedsMaximumLength(int maxJsonLength, string expectedValue)
+    {
+        var writer = new PrometheusAnyValueWriter(maxJsonLength);
+
+        Assert.Equal(expectedValue, writer.ToLabelValueString("key", new Dictionary<string, object?> { ["a"] = "0123456789012345678901234" }));
+    }
+
+    [Fact]
+    public void ToLabelValueStringTruncatesMapWithOversizedStringValueBeforeCopyingIt()
+    {
+        var writer = new PrometheusAnyValueWriter(40);
+        var map = new Dictionary<string, object?> { ["a"] = new string('x', 4 * 1024 * 1024) };
+
+        AssertTruncatedWithoutBufferingValue(() => writer.ToLabelValueString("key", map));
+    }
+
+    [Fact]
+    public void ToLabelValueStringTruncatesMapWithOversizedByteArrayValueBeforeEncodingIt()
+    {
+        var writer = new PrometheusAnyValueWriter(40);
+        var map = new Dictionary<string, object?> { ["a"] = new byte[1024 * 1024] };
+
+        AssertTruncatedWithoutBufferingValue(() => writer.ToLabelValueString("key", map));
+
+        Assert.Equal("""{"a":"AQID"}""", new PrometheusAnyValueWriter(40).ToLabelValueString("key", new Dictionary<string, object?> { ["a"] = LabelValueByteArrayCase }));
+    }
+
+    [Theory]
+    [InlineData("+AAA")]
+    [InlineData("A+AA")]
+    [InlineData("AA+A")]
+    [InlineData("AAA+")]
+    [InlineData("++++")]
+    public void ToLabelValueStringTruncatesMapWithEscapedBase64BeforeEncodingIt(string base64Group)
+    {
+        var writer = new PrometheusAnyValueWriter(512 * 1024);
+        var group = Convert.FromBase64String(base64Group);
+        var bytes = new byte[192 * 1024];
+        for (var offset = 0; offset < bytes.Length; offset += group.Length)
+        {
+            group.CopyTo(bytes, offset);
+        }
+
+        var map = new Dictionary<string, object?> { ["a"] = bytes };
+
+        AssertTruncatedWithoutBufferingValue(() => writer.ToLabelValueString("key", map));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("AQID")]
+    [InlineData("+A==")]
+    [InlineData("A+A=")]
+    [InlineData("AA+A")]
+    [InlineData("AAA+")]
+    [InlineData("++++")]
+    [InlineData("++A=")]
+    [InlineData("////")]
+    public void ToLabelValueStringPreservesEscapedBase64AtExactLimit(string base64)
+    {
+        var map = new Dictionary<string, object?> { ["a"] = Convert.FromBase64String(base64) };
+        using var stream = new MemoryStream();
+        using (var jsonWriter = new Utf8JsonWriter(stream))
+        {
+            jsonWriter.WriteStartObject();
+            jsonWriter.WriteString("a", base64);
+            jsonWriter.WriteEndObject();
+        }
+
+        var expected = Encoding.UTF8.GetString(stream.ToArray());
+        var length = stream.Length;
+
+        Assert.Equal(expected, new PrometheusAnyValueWriter(length).ToLabelValueString("key", map));
+        Assert.Equal("TRUNCATED", new PrometheusAnyValueWriter(length - 1).ToLabelValueString("key", map));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("AQID")]
+    [InlineData("+A==")]
+    [InlineData("+/8=")]
+    public void ToLabelValueStringPreservesNestedJsonAtExactLimit(string base64)
+    {
+        // Include a numeric exponent and escaped quotes/backslashes so the preflight
+        // distinguishes plus signs in JSON strings from those in numbers.
+        object[] array = [Convert.FromBase64String(base64), 1e100, "\"\\+"];
+        var map = new Dictionary<string, object?> { ["a"] = array };
+        var arrayJson = new PrometheusAnyValueWriter(1024).ToLabelValueString("key", array);
+        using var stream = new MemoryStream();
+        using (var jsonWriter = new Utf8JsonWriter(stream))
+        {
+            jsonWriter.WriteStartObject();
+            jsonWriter.WritePropertyName("a");
+#if NET
+            jsonWriter.WriteRawValue(arrayJson);
+#else
+            using var document = JsonDocument.Parse(arrayJson);
+            document.RootElement.WriteTo(jsonWriter);
+#endif
+            jsonWriter.WriteEndObject();
+        }
+
+        var expected = Encoding.UTF8.GetString(stream.ToArray());
+
+        Assert.Equal(expected, new PrometheusAnyValueWriter(stream.Length).ToLabelValueString("key", map));
+        Assert.Equal("TRUNCATED", new PrometheusAnyValueWriter(stream.Length - 1).ToLabelValueString("key", map));
+    }
+
+    [Fact]
+    public void ToLabelValueStringTruncatesMapWithTooManyEntriesBeforeDeduplicatingThem()
+    {
+        var writer = new PrometheusAnyValueWriter(40);
+        var entries = new List<KeyValuePair<string, object?>>();
+
+        for (var i = 0; i < 100_000; i++)
+        {
+            entries.Add(new(i.ToString(CultureInfo.InvariantCulture), null));
+        }
+
+        AssertTruncatedWithoutBufferingValue(() => writer.ToLabelValueString("key", entries));
+    }
+
+    [Fact]
+    public void ToLabelValueStringTruncatesNestedMapWithTooManyEntries()
+    {
+        var writer = new PrometheusAnyValueWriter(40);
+        var entries = new List<KeyValuePair<string, object?>>();
+
+        for (var i = 0; i < 100_000; i++)
+        {
+            entries.Add(new(i.ToString(CultureInfo.InvariantCulture), null));
+        }
+
+        AssertTruncatedWithoutBufferingValue(() => writer.ToLabelValueString("key", new object[] { entries }));
+    }
+
+    [Fact]
+    public void ToLabelValueStringTruncatesStringWhoseEscapedFormExceedsMaximumLengthBeforeBufferingIt()
+    {
+        var writer = new PrometheusAnyValueWriter(512 * 1024);
+
+        // Each character is escaped to 6 bytes, so the escaped form is 3 MiB for a 512 KiB limit.
+        var map = new Dictionary<string, object?> { ["a"] = new string('\u00e9', 512 * 1024) };
+        var array = new[] { new string('\u00e9', 512 * 1024) };
+
+        AssertTruncatedWithoutBufferingValue(() => writer.ToLabelValueString("key", map));
+        AssertTruncatedWithoutBufferingValue(() => writer.ToLabelValueString("key", array));
+    }
+
+    [Fact]
+    public void ToLabelValueStringTruncatesNestedValuesWhoseJsonExceedsMaximumLength()
+    {
+        var writer = new PrometheusAnyValueWriter(40);
+
+        Assert.Equal(
+            """{"a":"TRUNCATED","b":1}""",
+            writer.ToLabelValueString("key", new Dictionary<string, object?> { ["a"] = LabelValueOversizedArrayCase, ["b"] = 1 }));
+    }
+
     [Fact]
     public void MapMetricTypeReturnsExpectedTypeName()
     {
@@ -2150,6 +3254,68 @@ public sealed partial class PrometheusSerializerTests
         var output = WriteMetricWithEscaping(buffer, metrics[0], escaping);
 
         await Verify(output, "txt", VerifySettings).UseParameters(escaping);
+    }
+
+    [Theory]
+    [InlineData(PrometheusProtocol.AllowUtf8Escaping, "__name__")]
+    [InlineData(PrometheusProtocol.DotsEscaping, "_name_")]
+    [InlineData(PrometheusProtocol.UnderscoresEscaping, "__name__")]
+    [InlineData(PrometheusProtocol.ValuesEscaping, "__name__")]
+    public void WriteMetricDoesNotWriteTagsWhichAreEscapedToTheNameOfTheMetricNameLabel(string escaping, string key)
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        // The names are not valid legacy names, so they are written within the braces by the scheme that does not escape them.
+        meter.CreateCounter<int>("test.counter").Add(1, new KeyValuePair<string, object?>(key, "up"), new KeyValuePair<string, object?>("x", "1"));
+        meter.CreateHistogram<double>("test.histogram").Record(18, new KeyValuePair<string, object?>(key, "up"), new KeyValuePair<string, object?>("x", "1"));
+
+        provider.ForceFlush();
+
+        var output = new StringBuilder();
+
+        foreach (var metric in metrics)
+        {
+            output.Append(WriteMetricWithEscaping(buffer, metric, escaping));
+        }
+
+        var samples = output
+            .ToString()
+            .Split('\n')
+            .Where(line => line.Length > 0 && line[0] != '#')
+            .ToList();
+
+        Assert.NotEmpty(samples);
+        Assert.All(samples, line => Assert.DoesNotContain("__name__", line, StringComparison.Ordinal));
+        Assert.All(samples, line => Assert.Contains("x=\"1\"", line, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WriteMetricWritesTagWhichContainsTheNameOfTheMetricNameLabelOnceEscapedWithDots()
+    {
+        var buffer = new byte[85000];
+        var metrics = new List<Metric>();
+
+        using var meter = CreateMeter();
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddInMemoryExporter(metrics)
+            .Build();
+
+        meter.CreateCounter<int>("test.counter").Add(1, new KeyValuePair<string, object?>("__name__", "up"));
+
+        provider.ForceFlush();
+
+        var output = WriteMetricWithDotsEscaping(buffer, metrics.Single());
+
+        // Underscores are escaped by the scheme, so the label is not the label of the name of the metric and is written.
+        Assert.Contains("____name____=\"up\"", output, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2404,11 +3570,12 @@ public sealed partial class PrometheusSerializerTests
         bool useOpenMetrics,
         bool suppressScopeInfo = false,
         bool appendSuffixes = true,
-        IReadOnlyList<KeyValuePair<string, object>>? resourceConstantLabels = null)
+        IReadOnlyList<KeyValuePair<string, object>>? resourceConstantLabels = null,
+        SeriesRegistry? series = null)
     {
         TextFormatSerializer serializer = useOpenMetrics ? TextFormatSerializer.OpenMetricsV1 : TextFormatSerializer.PrometheusV1;
         var prometheusMetric = PrometheusMetric.Create(metric, disableTotalNameSuffixForCounters: false, appendSuffixes);
-        var options = new TextFormatSerializerOptions(suppressScopeInfo, resourceConstantLabels);
+        var options = new TextFormatSerializerOptions(suppressScopeInfo, resourceConstantLabels, series);
 
         return serializer.WriteMetric(
             buffer,
@@ -2422,6 +3589,14 @@ public sealed partial class PrometheusSerializerTests
             helpOverride: null,
             options);
     }
+
+    private static List<string> GetSampleLines(string output, string seriesName)
+        => output
+            .Split('\n')
+            .Where(line => line.StartsWith(seriesName, StringComparison.Ordinal) && line.Length > seriesName.Length && line[seriesName.Length] is ' ' or '{')
+            .ToList();
+
+    private static int CountSamples(string output, string seriesName) => GetSampleLines(output, seriesName).Count;
 
     private static string WriteMetricWithDotsEscaping(byte[] buffer, Metric metric)
         => WriteMetricWithEscaping(buffer, metric, PrometheusProtocol.DotsEscaping);
@@ -2530,6 +3705,21 @@ public sealed partial class PrometheusSerializerTests
     private static Regex SdkVersion() => new("telemetry_sdk_version=\"[^\"]*\"", RegexOptions.Compiled);
 #endif
 
+    private static void AssertTruncatedWithoutBufferingValue(Func<string> action)
+    {
+        Assert.Equal("TRUNCATED", action());
+
+#if NET
+        var before = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.Equal("TRUNCATED", action());
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allocated < 256 * 1024, $"{allocated} bytes were allocated.");
+#endif
+    }
+
     private static Dictionary<string, object?> CreateReferenceKeyedDictionary()
         => new(new ReferenceKeyComparer())
         {
@@ -2541,6 +3731,17 @@ public sealed partial class PrometheusSerializerTests
     private sealed class UnsupportedValue
     {
         public override string? ToString() => null;
+    }
+
+    private sealed class ThrowingValue
+    {
+        // The type of exception that the serializer throws when the buffer is full
+        public override string ToString() => throw new ArgumentException("Nope.");
+    }
+
+    private sealed class ThrowingFormattableValue : IFormattable
+    {
+        public string ToString(string? format, IFormatProvider? formatProvider) => throw new InvalidOperationException("Nope.");
     }
 
     private sealed class ReferenceKeyComparer : IEqualityComparer<string>

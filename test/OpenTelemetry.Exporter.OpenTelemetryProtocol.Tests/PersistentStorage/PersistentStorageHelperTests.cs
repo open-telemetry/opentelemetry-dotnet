@@ -1,8 +1,14 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+#if NET
+using System.Formats.Tar;
+#endif
 using System.Globalization;
 using System.Runtime.InteropServices;
+#if NET
+using System.Runtime.Versioning;
+#endif
 using OpenTelemetry.PersistentStorage.FileSystem;
 using OpenTelemetry.Tests;
 
@@ -522,6 +528,45 @@ public class PersistentStorageHelperTests
     }
 
     [Fact]
+    public void RenameFile_RenamesFileWithoutChangingItsContent()
+    {
+        using var temp = new TemporaryDirectory();
+
+        var blobPath = CreateFile(temp.Path, BlobName(DateTime.UtcNow));
+        var newPath = Path.Combine(temp.Path, "renamed.blob");
+
+        PersistentStorageHelper.RenameFile(blobPath, newPath);
+
+        Assert.Equal([newPath], Directory.GetFiles(temp.Path));
+        Assert.Equal("data", File.ReadAllText(newPath));
+    }
+
+    [Fact]
+    public void RenameFile_ThrowsIfFileDoesNotExist()
+    {
+        using var temp = new TemporaryDirectory();
+
+        var blobPath = Path.Combine(temp.Path, BlobName(DateTime.UtcNow));
+
+        Assert.Throws<FileNotFoundException>(() => PersistentStorageHelper.RenameFile(blobPath, Path.Combine(temp.Path, "renamed.blob")));
+        Assert.Empty(Directory.GetFiles(temp.Path));
+    }
+
+    [Fact]
+    public void RenameFile_ThrowsIfDestinationExistsAndPreservesBothFiles()
+    {
+        using var temp = new TemporaryDirectory();
+
+        var source = CreateFile(temp.Path, BlobName(DateTime.UtcNow));
+        var destination = Path.Combine(temp.Path, "existing.blob");
+        File.WriteAllText(destination, "existing data");
+
+        Assert.Throws<IOException>(() => PersistentStorageHelper.RenameFile(source, destination));
+        Assert.Equal("data", File.ReadAllText(source));
+        Assert.Equal("existing data", File.ReadAllText(destination));
+    }
+
+    [Fact]
     public void RemoveClaimedFile_RemovesFileAndReturnsItsSize()
     {
         using var temp = new TemporaryDirectory();
@@ -594,6 +639,183 @@ public class PersistentStorageHelperTests
         Assert.InRange(PersistentStorageHelper.GetDateTimeFromBlobName(fileName), before, after);
     }
 
+#if NET
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1000)]
+    [InlineData(2097151)]
+    [InlineData(2097152)]
+    [InlineData(int.MaxValue)]
+    public void IsUserIdRecorded_UserIdWritten_ReturnsTrue(int uid)
+        => Assert.True(PersistentStorageHelper.IsUserIdRecorded(CreateArchive(uid)));
+
+    [Theory]
+    [InlineData(int.MinValue)]
+    [InlineData(-2)]
+    public void IsUserIdRecorded_UserIdNotRepresentable_ReturnsFalse(int uid)
+    {
+        // A user ID of 2^31 or more is held as a negative number, which TarWriter does not write to the header
+        Assert.False(PersistentStorageHelper.IsUserIdRecorded(CreateArchive(uid)));
+    }
+
+    [Fact]
+    public void IsUserIdRecorded_NoEntry_ReturnsFalse()
+        => Assert.False(PersistentStorageHelper.IsUserIdRecorded(new byte[1024]));
+
+    [Theory]
+    [InlineData("         0          0 4294967295\n", true)]
+    [InlineData("0 0 4294967295", true)]
+    [InlineData("         0     100000      65536\n", false)]
+    [InlineData("     65534       1000          1\n", false)]
+    [InlineData("         0          0 4294967294\n", false)]
+    [InlineData("         0          0      65536\n     65536     165536      65536\n", false)]
+    [InlineData("", false)]
+    public void IsIdentityUserIdMap_OnlyAcceptsMapOfEveryUserIdToItself(string map, bool expected)
+        => Assert.Equal(expected, PersistentStorageHelper.IsIdentityUserIdMap(map));
+
+    [Theory]
+    [InlineData(65534, 65534, "         0     100000      65536\n", true)]
+    [InlineData(65534, 65534, "     65534       1000          1\n", true)]
+    [InlineData(65534, 65534, null, true)]
+    [InlineData(0, 0, "         0     100000      65536\n", true)]
+    [InlineData(0, 0, "         0          0 4294967295\n", false)]
+    [InlineData(1000, null, "         0     100000      65536\n", true)]
+    [InlineData(1000, null, null, true)]
+    [InlineData(1000, null, "         0          0 4294967295\n", false)]
+    [InlineData(65534, 65534, "         0          0 4294967295\n", false)]
+    [InlineData(1000, 65534, "         0     100000      65536\n", false)]
+    [InlineData(1000, 65534, null, false)]
+    [InlineData(0, 65534, "         0     100000      65536\n", false)]
+    [InlineData(-2, -2, "         0     100000      65536\n", true)]
+    public void IsUserIdAmbiguous_OnlyTheOverflowUserIdOfANamespaceIsAmbiguous(int userId, int? overflowUserId, string? map, bool expected)
+        => Assert.Equal(expected, PersistentStorageHelper.IsUserIdAmbiguous(userId, overflowUserId, map));
+
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void CanChangeTimestamps_DirectoryOwnedByCurrentUser_ReturnsTrueAndLeavesDirectoryUnchanged()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix file modes are not supported on Windows.");
+
+        using var temp = new TemporaryDirectory();
+
+        // The set-group-ID bit is cleared by setting the permissions of a directory of a group the user is not in
+        File.SetUnixFileMode(temp.Path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.SetGroup);
+
+        var mode = File.GetUnixFileMode(temp.Path);
+        var lastWrite = Directory.GetLastWriteTimeUtc(temp.Path);
+
+        Assert.True(PersistentStorageHelper.CanChangeTimestamps(temp.Path));
+        Assert.Equal(mode, File.GetUnixFileMode(temp.Path));
+        Assert.Equal(lastWrite, Directory.GetLastWriteTimeUtc(temp.Path));
+    }
+
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void CanChangeTimestamps_DirectoryOwnedByAnotherUser_ReturnsFalse()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix file modes are not supported on Windows.");
+        Assert.SkipWhen(Environment.IsPrivilegedProcess, "A privileged process can change the permissions of any directory.");
+
+        // The root directory is not owned by the user the tests run as
+        Assert.False(PersistentStorageHelper.CanChangeTimestamps(Path.GetPathRoot(Path.GetTempPath())!));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [UnsupportedOSPlatform("windows")]
+    public void IsOwnedByCurrentUser_UserIdMatchesButDirectoryIsOwnedByAnotherUser_IsOnlyOwnedWhenOwnerIsNotVerified(bool verifyOwner, bool expected)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix file modes are not supported on Windows.");
+        Assert.SkipWhen(Environment.IsPrivilegedProcess, "A privileged process can change the permissions of any directory.");
+
+        // The root directory is owned by root, which has the same user ID as the entry that is given here, as another
+        // user would have in a user namespace that does not map it, but the current user cannot change its permissions
+        var path = Path.GetPathRoot(Path.GetTempPath())!;
+        var entry = new PaxTarEntry(TarEntryType.Directory, "entry") { Uid = 0 };
+
+        Assert.Equal(expected, PersistentStorageHelper.IsOwnedByCurrentUser(path, entry, userId: 0, verifyOwner));
+    }
+
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void IsOwnedByCurrentUser_DirectoryOwnedByCurrentUser_ReturnsTrue()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix file modes are not supported on Windows.");
+
+        using var temp = new TemporaryDirectory();
+        var entry = new PaxTarEntry(TarEntryType.Directory, "entry") { Uid = 1234 };
+
+        Assert.True(PersistentStorageHelper.IsOwnedByCurrentUser(temp.Path, entry, userId: 1234, verifyOwner: true));
+        Assert.False(PersistentStorageHelper.IsOwnedByCurrentUser(temp.Path, entry, userId: 1235, verifyOwner: true));
+    }
+
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void IsOwnedByCurrentUser_SymbolicLinkWithMatchingUserId_ReturnsTrue()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix file modes are not supported on Windows.");
+        Assert.SkipWhen(Environment.IsPrivilegedProcess, "A privileged process can change the permissions of any directory.");
+
+        // Only directories are verified any further, as the directory that contains a link is verified first
+        var path = Path.GetPathRoot(Path.GetTempPath())!;
+        var entry = new PaxTarEntry(TarEntryType.SymbolicLink, "entry") { Uid = 0, LinkName = "target" };
+
+        Assert.True(PersistentStorageHelper.IsOwnedByCurrentUser(path, entry, userId: 0, verifyOwner: true));
+    }
+
+    [Theory]
+    [InlineData(1000, 65534, "         0     100000      65536\n", 0)]
+    [InlineData(1000, 65534, null, 0)]
+    [InlineData(65534, 65534, "         0     100000      65536\n", 1)]
+    [InlineData(65534, 65534, null, 1)]
+    [InlineData(65534, 65534, "         0          0 4294967295\n", 0)]
+    [InlineData(1000, 0, "         0     100000      65536\n", 2)]
+    [InlineData(1000, 0, null, 2)]
+    [InlineData(1000, 0, "         0          0 4294967295\n", 0)]
+    [InlineData(0, 0, "         0     100000      65536\n", 3)]
+    [InlineData(1000, null, "         0     100000      65536\n", 3)]
+    [InlineData(1000, null, "         0          0 4294967295\n", 0)]
+    [InlineData(1000, null, null, 1)]
+    public void GetOwnerVerification_OnlyUserIdsThatCanBeTheOverflowUserIdAreAmbiguous(int userId, int? overflowUserId, string? map, int expected)
+        => Assert.Equal((PersistentStorageHelper.OwnerVerificationFlags)expected, PersistentStorageHelper.GetOwnerVerification(userId, overflowUserId, map));
+
+    [Theory]
+    [InlineData(0, false)] // None
+    [InlineData(1, false)] // CurrentUser
+    [InlineData(2, true)] // Root
+    [InlineData(3, true)] // CurrentUser | Root
+    [UnsupportedOSPlatform("windows")]
+    public void VerifyAncestor_DirectoryReportedAsOwnedByRoot_IsOnlyTrustedWhenRootIsNotAmbiguous(int ownerVerification, bool throws)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix file modes are not supported on Windows.");
+
+        var verify = (PersistentStorageHelper.OwnerVerificationFlags)ownerVerification;
+        var mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute;
+        var entry = new PaxTarEntry(TarEntryType.Directory, "entry") { Uid = 0, Mode = mode };
+
+        if (throws)
+        {
+            Assert.Throws<UnauthorizedAccessException>(() => PersistentStorageHelper.VerifyAncestor("/path", entry, userId: 1000, verify));
+        }
+        else
+        {
+            PersistentStorageHelper.VerifyAncestor("/path", entry, userId: 1000, verify);
+        }
+    }
+
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void CanChangeTimestamps_PathDoesNotExist_ReturnsFalse()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix file modes are not supported on Windows.");
+
+        using var temp = new TemporaryDirectory();
+
+        Assert.False(PersistentStorageHelper.CanChangeTimestamps(Path.Combine(temp.Path, "missing")));
+    }
+#endif
+
     internal static string BlobName(DateTime timestamp)
         => $"{FormatTimestamp(timestamp)}-{Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)}.blob";
 
@@ -606,4 +828,18 @@ public class PersistentStorageHelperTests
         File.WriteAllText(path, "data");
         return path;
     }
+
+#if NET
+    private static byte[] CreateArchive(int uid)
+    {
+        using var stream = new MemoryStream();
+
+        using (var writer = new TarWriter(stream, TarEntryFormat.Pax, leaveOpen: true))
+        {
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "entry") { Uid = uid });
+        }
+
+        return stream.ToArray();
+    }
+#endif
 }

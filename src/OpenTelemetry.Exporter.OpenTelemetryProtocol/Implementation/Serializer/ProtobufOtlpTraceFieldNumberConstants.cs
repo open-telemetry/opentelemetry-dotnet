@@ -5,7 +5,7 @@ namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Serializer
 
 /// <summary>
 /// Defines field number constants for fields defined in
-/// <see href="https://github.com/open-telemetry/opentelemetry-proto/blob/v1.2.0/opentelemetry/proto/trace/v1/trace.proto"/>.
+/// <see href="https://github.com/open-telemetry/opentelemetry-proto/blob/v1.12.0/opentelemetry/proto/trace/v1/trace.proto"/>.
 /// </summary>
 internal static class ProtobufOtlpTraceFieldNumberConstants
 {
@@ -42,6 +42,7 @@ internal static class ProtobufOtlpTraceFieldNumberConstants
     internal const int Span_Dropped_Links_Count = 14;
     internal const int Span_Status = 15;
     internal const int Span_Flags = 16;
+    internal const int Span_Type = 17;
 
     // SpanKind
     internal const int SpanKind_Internal = 1;
