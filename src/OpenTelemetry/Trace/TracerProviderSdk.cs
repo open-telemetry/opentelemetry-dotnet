@@ -733,13 +733,20 @@ internal sealed class TracerProviderSdk : TracerProvider
 
         // The parent is local. Returning None avoids allocating an Activity for every dropped child, but it
         // also means no Activity becomes Activity.Current for the children of the dropped activity. That is
-        // fine when the ambient Activity already belongs to the same trace, as the children inherit its
-        // (unsampled) decision. If it does not, such as when the parent was passed explicitly to a worker
-        // with no ambient Activity, the children would be parentless and be sampled as new, orphaned, roots.
-        // In that case select PropagationData so the trace ID and the decision are preserved.
-        return Activity.Current is { } current && current.TraceId == parent.TraceId
-            ? ActivitySamplingResult.None
-            : ActivitySamplingResult.PropagationData;
+        // fine when the children would inherit the same decision from the ambient Activity, which is when it
+        // belongs to the same trace and is either not recorded or is the parent itself. Otherwise, such as when
+        // the parent was passed explicitly to a worker with no ambient Activity, the children would be parentless
+        // and be sampled as new, orphaned, roots. Likewise they would be parented to a recorded Activity rather
+        // than the unsampled parent if one from the same trace is current. In both cases select PropagationData
+        // so the trace ID and the decision are preserved.
+        if (Activity.Current is { } current &&
+            current.TraceId == parent.TraceId &&
+            (!current.Recorded || current.SpanId == parent.SpanId))
+        {
+            return ActivitySamplingResult.None;
+        }
+
+        return ActivitySamplingResult.PropagationData;
     }
 
 #if !NET10_0

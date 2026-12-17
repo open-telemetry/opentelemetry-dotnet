@@ -637,6 +637,70 @@ public sealed class TracerProviderSdkTests : IDisposable
     }
 
     [Fact]
+    public void TracerSdkPropagatesUnsampledLocalParentWhenRecordedActivityOfSameTraceIsCurrent()
+    {
+        var activitySourceName = Utils.GetCurrentMethodName();
+        using var activitySource = new ActivitySource(activitySourceName);
+
+        // The default sampler is ParentBased(AlwaysOn), so the current activity is recorded.
+        using var tracerProvider = Sdk.CreateTracerProviderBuilder()
+            .AddSource(activitySourceName)
+            .Build();
+
+        using var current = activitySource.StartActivity("current");
+
+        Assert.NotNull(current);
+        Assert.True(current.Recorded);
+
+        // The explicit parent is in the same trace as the current activity, but is not recorded.
+        var parent = new ActivityContext(current.TraceId, ActivitySpanId.CreateRandom(), ActivityTraceFlags.None, isRemote: false);
+
+        using var child = activitySource.StartActivity("child", ActivityKind.Internal, parent);
+
+        // The unsampled parent's decision is preserved, rather than the recorded current activity being inherited.
+        Assert.NotNull(child);
+        Assert.False(child.IsAllDataRequested);
+        Assert.False(child.Recorded);
+        Assert.Equal(parent.TraceId, child.TraceId);
+        Assert.Equal(parent.SpanId, child.ParentSpanId);
+        Assert.Same(child, Activity.Current);
+
+        using var grandchild = activitySource.StartActivity("grandchild");
+
+        Assert.Null(grandchild);
+    }
+
+    [Fact]
+    public void TracerSdkDoesNotCreateActivityForDroppedChildOfRecordedCurrentParent()
+    {
+        var activitySourceName = Utils.GetCurrentMethodName();
+        var testSampler = new TestSampler
+        {
+            SamplingAction = parameters => new SamplingResult(
+                parameters.Name == "child" ? SamplingDecision.Drop : SamplingDecision.RecordAndSample),
+        };
+
+        using var activitySource = new ActivitySource(activitySourceName);
+
+        using var tracerProvider = Sdk.CreateTracerProviderBuilder()
+            .AddSource(activitySourceName)
+            .SetSampler(testSampler)
+            .Build();
+
+        using var current = activitySource.StartActivity("current");
+
+        Assert.NotNull(current);
+        Assert.True(current.Recorded);
+
+        // The child is dropped but its parent is the recorded current activity, which its
+        // children continue to inherit, so no activity needs to be created for it.
+        using var child = activitySource.StartActivity("child");
+
+        Assert.Null(child);
+        Assert.Same(current, Activity.Current);
+    }
+
+    [Fact]
     public void TracerSdkPropagatesDroppedChildOfSampledLocalParentWhenItIsNotCurrent()
     {
         var activitySourceName = Utils.GetCurrentMethodName();
