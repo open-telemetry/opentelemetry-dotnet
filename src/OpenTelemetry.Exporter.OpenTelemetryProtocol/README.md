@@ -15,6 +15,7 @@ implementation.
 * [Enable Trace Exporter](#enable-trace-exporter)
 * [Enable OTLP Exporter for all signals](#enable-otlp-exporter-for-all-signals)
 * [Configuration](#configuration)
+  * [Reloading named exporter configuration](#reloading-named-exporter-configuration)
   * [OtlpExporterOptions](#otlpexporteroptions)
   * [LogRecordExportProcessorOptions](#logrecordexportprocessoroptions)
   * [MetricReaderOptions](#metricreaderoptions)
@@ -324,6 +325,38 @@ appBuilder.Services.AddOptions<OtlpExporterOptions>()
 >         options.Endpoint = new Uri("http://localhost/logs");
 >     }));
 > ```
+
+### Reloading named exporter configuration
+
+Named `AddOtlpExporter` registrations on provider builders and `UseOtlpExporter`
+observe their options monitors. When the endpoint, headers, user agent
+product identifier, timeout, compression, response-size limit, HTTP client
+factory, or TLS certificate paths change, the export client and its `HttpClient`
+are rebuilt without recreating the providers. Change notifications which leave
+these settings unchanged, such as a change to an unrelated part of the
+configuration the options are bound to, do not rebuild anything. Replacing a
+certificate file without changing its path is therefore not detected. Invalid
+client configuration retains the previous client and emits a warning
+identifying the signal and options name.
+
+The following settings remain fixed for the lifetime of each exporter or pipeline:
+
+* Protocol and maximum request size.
+* Experimental options, including in-memory and disk retry settings.
+* Processor type and batch processor options.
+* Metric reader options, including interval, timeout, temporality, and aggregation.
+
+Recreate the provider to apply changes to these settings. Inline callbacks that
+configure an exporter together with its processor or reader run again on private
+options, but changes to the processor or reader during reload do not change the
+existing pipeline. Common configuration registered by options name still applies
+to all exporters using that name.
+
+Reloading lets requests already using a replaced client finish. `Shutdown` cancels
+the exporter's pending requests, including those using replaced clients, and
+rejects new sends. Subsequent export attempts through these reloadable registrations
+return failure. Caller-provided HTTP clients remain owned by the caller; requests
+from other consumers sharing those clients are not canceled by exporter shutdown.
 
 ### OtlpExporterOptions
 

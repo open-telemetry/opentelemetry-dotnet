@@ -78,4 +78,6 @@ public class PeriodicExportingMetricReaderOptions
     /// metric points of a single metric into different batches.
     /// </remarks>
     public int? MaxExportBatchSize { get; set; }
+
+    internal PeriodicExportingMetricReaderOptions Copy() => (PeriodicExportingMetricReaderOptions)this.MemberwiseClone();
 }

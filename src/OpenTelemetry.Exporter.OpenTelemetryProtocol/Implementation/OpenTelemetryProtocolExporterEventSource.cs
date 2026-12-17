@@ -439,6 +439,29 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
     internal void BatchExportedAsMultipleRequests(long itemCount, long maxRequestSizeBytes, long requestCount)
         => this.WriteEvent(47, itemCount, maxRequestSizeBytes, requestCount);
 
+    [NonEvent]
+    internal void ExportClientReloadFailed(OtlpSignalType signalType, string optionsName, Exception ex)
+    {
+        if (Log.IsEnabled(EventLevel.Warning, EventKeywords.All))
+        {
+            this.ExportClientReloadFailed(signalType.ToString(), optionsName, ex.ToInvariantString());
+        }
+    }
+
+    [Event(
+        48,
+        Message = "OTLP export client reload ignored a protocol change. The exporter must be restarted to change protocol.",
+        Level = EventLevel.Warning)]
+    internal void ExportClientProtocolChangeIgnored()
+        => this.WriteEvent(48);
+
+    [Event(
+        49,
+        Message = "An error occurred while reloading the OTLP {0} export client for options '{1}'. Exception: {2}",
+        Level = EventLevel.Warning)]
+    internal void ExportClientReloadFailed(string signalType, string optionsName, string exception)
+        => this.WriteEvent(49, signalType, optionsName, exception);
+
     private static string RedactEndpointUri(Uri endpoint)
     {
         var authority = endpoint.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);

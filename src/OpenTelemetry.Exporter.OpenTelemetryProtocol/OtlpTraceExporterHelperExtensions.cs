@@ -6,6 +6,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Exporter;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation;
+using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient;
+using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Transmission;
 using OpenTelemetry.Internal;
 
 namespace OpenTelemetry.Trace;
@@ -93,7 +95,8 @@ public static class OtlpTraceExporterHelperExtensions
                 sp,
                 exporterOptions,
                 sdkLimitOptions,
-                sp.GetRequiredService<IOptionsMonitor<ExperimentalOptions>>().Get(finalOptionsName));
+                sp.GetRequiredService<IOptionsMonitor<ExperimentalOptions>>().Get(finalOptionsName),
+                optionsName: name);
         });
     }
 
@@ -102,7 +105,8 @@ public static class OtlpTraceExporterHelperExtensions
         OtlpExporterOptions exporterOptions,
         SdkLimitOptions sdkLimitOptions,
         ExperimentalOptions experimentalOptions,
-        Func<BaseExporter<Activity>, BaseExporter<Activity>>? configureExporterInstance = null)
+        Func<BaseExporter<Activity>, BaseExporter<Activity>>? configureExporterInstance = null,
+        string? optionsName = null)
         => BuildOtlpExporterProcessor(
             serviceProvider,
             exporterOptions,
@@ -111,7 +115,8 @@ public static class OtlpTraceExporterHelperExtensions
             exporterOptions.ExportProcessorType,
             exporterOptions.BatchExportProcessorOptions ?? new BatchExportActivityProcessorOptions(),
             skipUseOtlpExporterRegistrationCheck: false,
-            configureExporterInstance: configureExporterInstance);
+            configureExporterInstance: configureExporterInstance,
+            optionsName: optionsName);
 
     internal static BaseProcessor<Activity> BuildOtlpExporterProcessor(
         IServiceProvider serviceProvider,
@@ -121,7 +126,9 @@ public static class OtlpTraceExporterHelperExtensions
         ExportProcessorType exportProcessorType,
         BatchExportProcessorOptions<Activity> batchExportProcessorOptions,
         bool skipUseOtlpExporterRegistrationCheck = false,
-        Func<BaseExporter<Activity>, BaseExporter<Activity>>? configureExporterInstance = null)
+        Func<BaseExporter<Activity>, BaseExporter<Activity>>? configureExporterInstance = null,
+        string? optionsName = null,
+        bool useOtlpExporter = false)
     {
 #if NETFRAMEWORK || NETSTANDARD2_0
 #pragma warning disable CS0618 // Suppressing gRPC obsolete warning
@@ -139,16 +146,35 @@ public static class OtlpTraceExporterHelperExtensions
             serviceProvider.EnsureNoUseOtlpExporterRegistrations();
         }
 
-        exporterOptions.TryEnableIHttpClientFactoryIntegration(
+        exporterOptions = exporterOptions.Copy();
+        var usesHttpClientFactory = exporterOptions.TryEnableIHttpClientFactoryIntegration(
             serviceProvider,
             OtlpExporterHttpClientNames.TraceExporter);
 
-#pragma warning disable CA2000 // Dispose objects before losing scope
-        BaseExporter<Activity> otlpExporter = new OtlpTraceExporter(exporterOptions, sdkLimitOptions, experimentalOptions);
-#pragma warning restore CA2000 // Dispose objects before losing scope
-
+        OtlpExporterTransmissionHandler? transmissionHandler = null;
+        ReloadableExportClient? reloadableClient = null;
+        BaseExporter<Activity>? otlpExporter = null;
+        BaseProcessor<Activity>? processor = null;
         try
         {
+            if (optionsName != null)
+            {
+#pragma warning disable CA2000 // Ownership passes to the exporter.
+                reloadableClient = ReloadableExportClient.Create(
+                    exporterOptions,
+                    serviceProvider,
+                    optionsName,
+                    OtlpSignalType.Traces,
+                    useOtlpExporter: useOtlpExporter,
+                    usesHttpClientFactory: usesHttpClientFactory);
+                transmissionHandler = exporterOptions.GetExportTransmissionHandler(experimentalOptions, OtlpSignalType.Traces, exportClientOverride: reloadableClient);
+#pragma warning restore CA2000 // Ownership passes to the exporter.
+            }
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+            otlpExporter = new OtlpTraceExporter(exporterOptions, sdkLimitOptions, experimentalOptions, transmissionHandler);
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
             if (configureExporterInstance != null)
             {
                 otlpExporter = configureExporterInstance(otlpExporter);
@@ -162,7 +188,7 @@ public static class OtlpTraceExporterHelperExtensions
             // own, in order and as soon as it has been written, but on a thread.
             // The processor's export timeout is disabled so that, as before, only
             // the timeout of the exporter itself limits how long an export takes.
-            return exportProcessorType == ExportProcessorType.Simple
+            processor = exportProcessorType == ExportProcessorType.Simple
                 ? new BatchActivityExportProcessor(otlpExporter, exporterTimeoutMilliseconds: 0, maxExportBatchSize: 1)
                 : new BatchActivityExportProcessor(
                     otlpExporter,
@@ -170,11 +196,22 @@ public static class OtlpTraceExporterHelperExtensions
                     batchExportProcessorOptions.ScheduledDelayMilliseconds,
                     batchExportProcessorOptions.ExporterTimeoutMilliseconds,
                     batchExportProcessorOptions.MaxExportBatchSize);
+            return processor;
         }
-        catch
+        finally
         {
-            otlpExporter.Dispose();
-            throw;
+            if (processor is null)
+            {
+                using (reloadableClient)
+                using (otlpExporter)
+                using (transmissionHandler)
+                {
+                    if (reloadableClient != null)
+                    {
+                        transmissionHandler?.Shutdown(Timeout.Infinite);
+                    }
+                }
+            }
         }
     }
 }
