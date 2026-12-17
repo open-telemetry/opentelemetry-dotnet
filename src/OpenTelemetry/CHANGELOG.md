@@ -19,7 +19,7 @@ Notes](../../RELEASENOTES.md).
   `Activity.Current` from the same trace, returning `null` and so causing its
   children to be sampled as orphaned new roots. An unsampled `Activity` is now
   created instead.
-  ([#TODO](https://github.com/open-telemetry/opentelemetry-dotnet/pull/TODO))
+  ([#8269](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8269))
 
 ## 1.22.0
 
