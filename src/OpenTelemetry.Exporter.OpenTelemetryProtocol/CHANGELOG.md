@@ -14,7 +14,7 @@ Notes](../../RELEASENOTES.md).
 
 * Fixed the OTLP exporter writing .NET type names instead of `kvlist_value`
   entries for key/value lists nested inside array attributes.
-  ([#8237](https://github.com/open-telemetry/opentelemetry-dotnet/issues/8237))
+  ([#8267](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8267))
 
 ## 1.22.0
 
