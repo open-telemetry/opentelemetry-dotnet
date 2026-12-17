@@ -26,10 +26,8 @@ internal sealed class DeclarativePropagatorApplier :
     private static readonly string[] KnownNames = [YamlKeys.TraceContext, YamlKeys.Baggage];
     private static readonly string[] KnownListNames = [YamlKeys.TraceContext, YamlKeys.Baggage, YamlKeys.None];
 
-    // Guards the read, compare and write of the static across service providers. It does not
-    // synchronize with Sdk.SetDefaultTextMapPropagator, which writes the static without a lock:
-    // a call from code between the read and the write is replaced. An atomic compare-exchange
-    // needs a change in OpenTelemetry.Api.
+    // Serializes installs from different service providers. Sdk.SetDefaultTextMapPropagator does
+    // not take this lock.
     private static readonly Lock InstallLock = new();
 
     // The last propagator this class installed, so that a later service provider can replace it.
@@ -124,7 +122,13 @@ internal sealed class DeclarativePropagatorApplier :
         }
     }
 
-    // Returns false, with the propagator kept, when code set the current propagator.
+    /// <summary>
+    /// Installs the propagator, unless code set the current one.
+    /// </summary>
+    /// <param name="target">The propagator to install.</param>
+    /// <param name="isSdkDefaultEquivalent">Whether the propagator names the same propagators as the SDK's default.</param>
+    /// <param name="kept">The current propagator, read before any install.</param>
+    /// <returns><see langword="false"/> when code set the current propagator, which is kept.</returns>
     private static bool Install(TextMapPropagator target, bool isSdkDefaultEquivalent, out TextMapPropagator kept)
     {
         lock (InstallLock)

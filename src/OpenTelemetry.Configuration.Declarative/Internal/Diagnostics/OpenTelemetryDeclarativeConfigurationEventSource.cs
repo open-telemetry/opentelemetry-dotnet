@@ -235,7 +235,7 @@ internal sealed class OpenTelemetryDeclarativeConfigurationEventSource : EventSo
 
     [Event(
         51,
-        Message = "Declarative config: the propagator in '{0}' ({1}) is not used, because a propagator set in code takes precedence. The propagator in use is of type '{2}'.",
+        Message = "Declarative config: the propagator in '{0}' ({1}) is not used because a propagator set in code takes precedence. The propagator in use is of type '{2}'.",
         Level = EventLevel.Warning)]
     public void PropagatorSetByCodeKept(string filePath, string documentPropagators, string codePropagatorType) =>
         this.WriteEvent(51, filePath, documentPropagators, codePropagatorType);

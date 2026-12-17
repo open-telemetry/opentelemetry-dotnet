@@ -51,10 +51,11 @@ internal static class PropagatorConfigurationBinder
             return PropagatorSection.NotSpecified;
         }
 
-        // The first occurrence of a name keeps its position. The specification requires values to
-        // be de-duplicated so that each propagator is registered once.
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var unique = entries.Where(entry => seen.Add(entry.Propagator.Name)).ToList();
+        // The specification registers each propagator once. The first occurrence keeps its position.
+        var unique = entries
+            .GroupBy(entry => entry.Propagator.Name, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .ToList();
 
         return new(unique.AsReadOnly(), hasNoneKeyword);
     }
