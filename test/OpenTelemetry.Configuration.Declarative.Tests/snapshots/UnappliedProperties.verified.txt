@@ -1,17 +1,14 @@
 ﻿examples/otel-getting-started.yaml
   Experimental resource.detection/development
-  Stable propagator
   Stable meter_provider
   Stable logger_provider
 examples/otel-sdk-config.yaml
   Stable attribute_limits
-  Stable propagator
   Stable tracer_provider.limits (fails the tracer provider build)
   Stable meter_provider
   Stable logger_provider
 examples/otel-sdk-migration-config.yaml
   Stable attribute_limits
-  Stable propagator
   Stable tracer_provider.limits (fails the tracer provider build)
   Stable meter_provider
   Stable logger_provider
@@ -60,7 +57,6 @@ snippets/OtlpHttpMetricExporter_metrics_kitchen_sink.yaml
 snippets/OtlpHttpMetricExporter_use_base2_exponential_histogram.yaml
   Stable meter_provider
 snippets/Propagator_kitchen_sink.yaml
-  Stable propagator
 snippets/Resource_kitchen_sink.yaml
   Experimental resource.detection/development
 snippets/Sampler_always_record_typical.yaml

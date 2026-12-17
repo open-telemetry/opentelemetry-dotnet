@@ -25,5 +25,7 @@ internal static class BuiltInComponentProviders
         services.AddPluginComponentProvider(YamlKeys.AlwaysRecord, AlwaysRecordSamplerProvider.Instance);
         services.AddPluginComponentProvider(YamlKeys.ParentBased, ParentBasedSamplerProvider.Instance);
         services.AddPluginComponentProvider(YamlKeys.TraceIdRatioBased, TraceIdRatioBasedSamplerProvider.Instance);
+        services.AddPluginComponentProvider(YamlKeys.TraceContext, TraceContextPropagatorProvider.Instance);
+        services.AddPluginComponentProvider(YamlKeys.Baggage, BaggagePropagatorProvider.Instance);
     }
 }
