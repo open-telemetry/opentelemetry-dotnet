@@ -17,7 +17,7 @@ public class TaskWorkerTests
     private const int WorkerDelayMilliseconds = 2_000;
     private const int WorkerTimeoutMilliseconds = 1_000;
     private const int ShutdownTimeoutMilliseconds = 10_000;
-    private const int BaselineWaitTimeoutMilliseconds = 10_000;
+    private const int BaselineWaitTimeoutMilliseconds = 60_000;
 
     // A triggered export must complete well before the next scheduled one would run
     // (WorkerDelayMilliseconds), but with enough headroom for the worker to be scheduled

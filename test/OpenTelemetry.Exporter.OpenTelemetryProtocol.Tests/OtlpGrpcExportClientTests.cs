@@ -72,6 +72,77 @@ public class OtlpGrpcExportClientTests
         Assert.False(retryResult.Throttled);
     }
 
+    [Theory]
+    [InlineData("resource exhausted")]
+    [InlineData(Status.NoReplyDetailMessage)]
+    public void SendExportRequest_TrailersOnlyResourceExhaustedWithRetryInfo_PreservesRetryEligibilityForAnyGrpcMessage(string grpcMessage)
+    {
+        var retryInfo = GrpcRetryTestCase.GetThrottleDelayString(new Duration { Seconds = 2 }, StatusCode.ResourceExhausted);
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.OK,
+            [],
+            response =>
+            {
+                response.Content.Headers.ContentType = new("application/grpc");
+                response.Headers.Add(GrpcProtocolHelpers.StatusTrailer, ((int)StatusCode.ResourceExhausted).ToString(CultureInfo.InvariantCulture));
+                response.Headers.Add(GrpcProtocolHelpers.MessageTrailer, Uri.EscapeDataString(grpcMessage));
+                response.Headers.Add(OtlpGrpcExportClient.GrpcStatusDetailsHeader, retryInfo);
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions { Endpoint = new Uri("http://localhost:4317") },
+            httpClient,
+            string.Empty);
+
+        var result = exportClient.SendExportRequest(
+            new byte[GrpcHeaderSize],
+            GrpcHeaderSize,
+            DateTime.UtcNow.AddMinutes(1),
+            TestContext.Current.CancellationToken);
+
+        var response = Assert.IsType<ExportClientGrpcResponse>(result);
+        Assert.False(response.Success);
+        Assert.Null(response.Exception);
+        Assert.Equal(StatusCode.ResourceExhausted, response.Status?.StatusCode);
+        Assert.Equal(grpcMessage, response.Status?.Detail);
+        Assert.Equal(retryInfo, response.GrpcStatusDetailsHeader);
+        Assert.True(RetryHelper.ShouldRetryRequest(response));
+        Assert.True(RetryHelper.ShouldRetryRequest(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult));
+        Assert.True(retryResult.Throttled);
+        Assert.Equal(TimeSpan.FromSeconds(2), retryResult.RetryDelay);
+    }
+
+    [Fact]
+    public void SendExportRequest_EmptyResponseWithoutGrpcStatus_ReturnsNonRetryableInternalStatus()
+    {
+        const int ResponseDeserializationFailedEventId = 20;
+
+        using var listener = new TestEventListener(OpenTelemetryProtocolExporterEventSource.Log, EventLevel.Error);
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.OK,
+            [],
+            response => response.Content.Headers.ContentType = new("application/grpc"));
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions { Endpoint = new Uri("http://localhost:4317") },
+            httpClient,
+            string.Empty);
+
+        var result = exportClient.SendExportRequest(
+            new byte[GrpcHeaderSize],
+            GrpcHeaderSize,
+            DateTime.UtcNow.AddMinutes(1),
+            TestContext.Current.CancellationToken);
+
+        var response = Assert.IsType<ExportClientGrpcResponse>(result);
+        Assert.False(response.Success);
+        Assert.Equal(StatusCode.Internal, response.Status?.StatusCode);
+        Assert.Equal(Status.NoReplyDetailMessage, response.Status?.Detail);
+        Assert.Null(response.GrpcStatusDetailsHeader);
+        Assert.False(RetryHelper.ShouldRetryRequest(response));
+        Assert.Single(listener.Messages, e => e.EventId == ResponseDeserializationFailedEventId);
+    }
+
     [Fact]
     public void SendExportRequest_ResponseExceedingMaxResponseSizeBytes_IsDiscardedAndNotRetryable()
     {

@@ -96,6 +96,14 @@ Notes](../../RELEASENOTES.md).
   `OpenTelemetry` remain visible.
   ([#7880](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7880))
 
+* The `propagator` setting now takes effect for `tracecontext` and `baggage`,
+  through `composite` or `composite_list`. It sets the process's propagator
+  when the first provider is built, unless code has set one. Other names fail
+  at start-up. A missing or empty `propagator` leaves the propagator unchanged
+  and logs a warning. `composite_list: none` turns OpenTelemetry's propagation
+  off.
+  ([#8247](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8247))
+
 * Adds the `dotnet/development.self_diagnostics` section, which turns on the
   SDK's self-diagnostics outputs (standard output, standard error and rolling
   log files) and sets the log file size limit, retention and environment
