@@ -19,6 +19,18 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="[11.0.0,)" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Configuration" Version="[11.0.0,)" />
   </ItemGroup>
+  <!--
+    Version overrides for .NET Standard to target the lowest supported version.
+    See https://github.com/open-telemetry/opentelemetry-dotnet/issues/8236 for more details.
+  -->
+  <ItemGroup Condition="'$([MSBuild]::GetTargetFrameworkIdentifier(`$(TargetFramework)`))' == '.NETStandard'">
+    <PackageVersion Update="Microsoft.Extensions.Configuration" Version="[10.0.0,)" />
+    <PackageVersion Update="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="[10.0.0,)" />
+    <PackageVersion Update="Microsoft.Extensions.DependencyInjection.Abstractions" Version="[10.0.0,)" />
+    <PackageVersion Update="Microsoft.Extensions.Diagnostics.Abstractions" Version="[10.0.0,)" />
+    <PackageVersion Update="Microsoft.Extensions.Hosting.Abstractions" Version="[10.0.0,)" />
+    <PackageVersion Update="Microsoft.Extensions.Logging.Configuration" Version="[10.0.0,)" />
+  </ItemGroup>
   <!-- Version overrides for specific netX.0 TFMs -->
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
     <PackageVersion Update="Microsoft.Extensions.Configuration" Version="[10.0.0,)" />
