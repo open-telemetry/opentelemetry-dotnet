@@ -315,7 +315,7 @@ internal sealed class OpenTelemetrySdkEventSource : EventSource, IConfigurationE
     public void TracesSamplerConfigInvalid(string configValue)
         => this.WriteEvent(54, configValue);
 
-    [Event(55, Message = "The trace sampler ratio '{0}' is invalid and will be ignored. The default value of '1.0' will be used. Set OTEL_TRACES_SAMPLER_ARG or SamplerOptions.TraceIdRatio to a value from 0.0 to 1.0.", Level = EventLevel.Warning)]
+    [Event(55, Message = "The trace sampler ratio '{0}' is invalid and will be ignored. The default value of '1.0' will be used. Set OTEL_TRACES_SAMPLER_ARG or SamplerOptions.TraceIdRatio to a value from 0.0 to 1.0, inclusive.", Level = EventLevel.Warning)]
     public void TracesSamplerArgConfigInvalid(string configValue)
         => this.WriteEvent(55, configValue);
 

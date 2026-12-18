@@ -48,8 +48,7 @@ internal static class SamplerFactory
                 SamplerOptions.TraceIdRatioType => new TraceIdRatioBasedSampler(ReadTraceIdRatio(options)),
                 SamplerOptions.ParentBasedAlwaysOnType => new ParentBasedSampler(AlwaysOnSampler.Instance),
                 SamplerOptions.ParentBasedAlwaysOffType => new ParentBasedSampler(AlwaysOffSampler.Instance),
-                SamplerOptions.ParentBasedTraceIdRatioType =>
-                    new ParentBasedSampler(new TraceIdRatioBasedSampler(ReadTraceIdRatio(options))),
+                SamplerOptions.ParentBasedTraceIdRatioType => new ParentBasedSampler(new TraceIdRatioBasedSampler(ReadTraceIdRatio(options))),
                 _ => null,
             };
 
