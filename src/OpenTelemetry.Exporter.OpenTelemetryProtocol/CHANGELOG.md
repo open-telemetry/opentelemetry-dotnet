@@ -17,6 +17,10 @@ Notes](../../RELEASENOTES.md).
   message for responses missing a gRPC status.
   ([#8243](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8243))
 
+* Fixed the OTLP exporter writing .NET type names instead of `kvlist_value`
+  entries for key/value lists nested inside array attributes.
+  ([#8267](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8267))
+
 ## 1.22.0
 
 Released 2026-Dec-14
