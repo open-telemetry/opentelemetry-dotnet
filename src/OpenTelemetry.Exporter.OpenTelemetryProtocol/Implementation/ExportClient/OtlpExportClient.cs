@@ -17,12 +17,14 @@ internal abstract class OtlpExportClient : IExportClient
     /// </summary>
     internal const int MaxLoggedResponseSizeBytes = 4 * 1024;
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
     /// <summary>
     /// The number of consecutive requests that are rejected when sent with Zstandard,
     /// and then fail again when sent with GZip, after which Zstandard is no longer used.
     /// </summary>
     private const int MaxConsecutiveZstdFallbackFailures = 3;
 
+#endif
     private static readonly Version Http2RequestVersion = new(2, 0);
     private static readonly TimeSpan MaxDeadlineDelay = TimeSpan.FromMilliseconds(int.MaxValue);
 
@@ -41,7 +43,7 @@ internal abstract class OtlpExportClient : IExportClient
 
     private readonly OtlpExportCompression compression;
 
-#if NET11_0_OR_GREATER
+#if EXPOSE_EXPERIMENTAL_FEATURES && NET11_0_OR_GREATER
     private readonly ZstdCompressor? zstdCompressor;
 #endif
 
@@ -55,8 +57,10 @@ internal abstract class OtlpExportClient : IExportClient
     private int replacementInProgress;
 #endif
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
     private int zstdRejected;
     private int zstdFallbackFailures;
+#endif
 
     protected OtlpExportClient(OtlpExporterOptions options, HttpClient httpClient, string signalPath)
     {
@@ -92,6 +96,7 @@ internal abstract class OtlpExportClient : IExportClient
 
         this.compression = options.Compression;
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
         if (this.compression == OtlpExportCompression.Zstd)
         {
 #if NET11_0_OR_GREATER
@@ -107,6 +112,7 @@ internal abstract class OtlpExportClient : IExportClient
             }
         }
 
+#endif
         this.MaxResponseSizeBytes = options.MaxResponseSizeBytes;
     }
 
@@ -119,16 +125,17 @@ internal abstract class OtlpExportClient : IExportClient
     /// <summary>
     /// Gets the compression the next request will be sent with.
     /// </summary>
-    /// <remarks>
-    /// This is <see cref="OtlpExportCompression.GZip"/> if Zstandard compression was configured,
-    /// but the receiver rejected a request using it and then accepted it using GZip, or if
-    /// <see cref="MaxConsecutiveZstdFallbackFailures"/> requests in a row were rejected using it
-    /// and then failed again using GZip.
-    /// </remarks>
     internal OtlpExportCompression Compression
+#if EXPOSE_EXPERIMENTAL_FEATURES
+        // This is GZip if Zstandard compression was configured, but the receiver rejected a
+        // request using it and then accepted it using GZip, or if MaxConsecutiveZstdFallbackFailures
+        // requests in a row were rejected using it and then failed again using GZip.
         => this.compression == OtlpExportCompression.Zstd && Volatile.Read(ref this.zstdRejected) != 0
             ? OtlpExportCompression.GZip
             : this.compression;
+#else
+        => this.compression;
+#endif
 
     /// <summary>
     /// Gets the maximum size, in bytes, of a response the exporter will accept.
@@ -149,6 +156,7 @@ internal abstract class OtlpExportClient : IExportClient
         var compression = this.Compression;
         var response = this.SendExportRequest(buffer, contentLength, compression, deadlineUtc, cancellationToken);
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
         if (compression == OtlpExportCompression.Zstd && this.IsCompressionRejected(response))
         {
             // Receivers are not required to support Zstandard, so a request they reject is sent again
@@ -177,6 +185,7 @@ internal abstract class OtlpExportClient : IExportClient
             // The receiver did not reject the compression, so the failures were not consecutive.
             Volatile.Write(ref this.zstdFallbackFailures, 0);
         }
+#endif
 
         return response;
     }
@@ -194,7 +203,7 @@ internal abstract class OtlpExportClient : IExportClient
             // which has already canceled the requests that were pending on it.
         }
 
-#if NET11_0_OR_GREATER
+#if EXPOSE_EXPERIMENTAL_FEATURES && NET11_0_OR_GREATER
         this.zstdCompressor?.Shutdown();
 #endif
 
@@ -329,6 +338,7 @@ internal abstract class OtlpExportClient : IExportClient
     /// <returns><see cref="ExportClientResponse"/>.</returns>
     protected abstract ExportClientResponse SendExportRequest(byte[] buffer, int contentLength, OtlpExportCompression compression, DateTime deadlineUtc, CancellationToken cancellationToken);
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
     /// <summary>
     /// Determines whether a failed response indicates that the receiver does not
     /// support the compression the request was sent with.
@@ -336,6 +346,7 @@ internal abstract class OtlpExportClient : IExportClient
     /// <param name="response">The response to inspect.</param>
     /// <returns><see langword="true"/> if the receiver rejected the request's compression.</returns>
     protected abstract bool IsCompressionRejected(ExportClientResponse response);
+#endif
 
     protected HttpRequestMessage CreateHttpRequest(byte[] buffer, int contentLength, OtlpExportCompression compression)
     {
@@ -386,7 +397,7 @@ internal abstract class OtlpExportClient : IExportClient
         return content;
     }
 
-#if NET11_0_OR_GREATER
+#if EXPOSE_EXPERIMENTAL_FEATURES && NET11_0_OR_GREATER
     /// <summary>
     /// Gets the <see cref="ZstdCompressor"/> to use for requests compressed with Zstandard.
     /// </summary>
@@ -534,6 +545,7 @@ internal abstract class OtlpExportClient : IExportClient
     }
 #endif
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
     /// <summary>
     /// Permanently switches to using GZip, and releases the Zstandard encoder as nothing can use it again.
     /// </summary>
@@ -548,4 +560,5 @@ internal abstract class OtlpExportClient : IExportClient
         this.zstdCompressor?.Shutdown();
 #endif
     }
+#endif
 }

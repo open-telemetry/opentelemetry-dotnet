@@ -4,7 +4,7 @@
 #if NETFRAMEWORK
 using System.Net.Http;
 #endif
-#if NET11_0_OR_GREATER
+#if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
 using System.Buffers.Binary;
 #endif
 using System.Diagnostics;
@@ -200,7 +200,7 @@ public class OtlpHttpExportClientTests
 #endif
     }
 
-#if NET11_0_OR_GREATER
+#if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
     [Fact]
     public void SendExportRequest_WithZstdCompression_IsCompressed()
     {
@@ -503,7 +503,7 @@ public class OtlpHttpExportClientTests
 
         compressor.Shutdown();
     }
-#else
+#elif OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
     [Fact]
     public void SendExportRequest_WithZstdCompression_UsesGzipWhenZstdIsNotSupported()
     {
@@ -825,7 +825,7 @@ public class OtlpHttpExportClientTests
         return exportClient.SendExportRequest(payload, payload.Length, DateTime.UtcNow.AddSeconds(10));
     }
 
-#if NET11_0_OR_GREATER
+#if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
     private static OtlpHttpExportClient CreateZstdExportClient(HttpClient httpClient) =>
         new(
             new OtlpExporterOptions
@@ -902,7 +902,7 @@ public class OtlpHttpExportClientTests
 #endif
     }
 
-#if NET11_0_OR_GREATER
+#if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
     private sealed class ContentEncodingHttpMessageHandler(Func<string?, HttpStatusCode> getStatusCode) : HttpMessageHandler
     {
         public List<string?> ContentEncodings { get; } = [];

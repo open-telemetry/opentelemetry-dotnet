@@ -351,7 +351,7 @@ public class OtlpGrpcExportClientTests
             h => h.Key == "grpc-encoding" && h.Value.Contains("gzip"));
     }
 
-#if NET11_0_OR_GREATER
+#if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
     [Fact]
     public void SendExportRequest_GrpcExport_ZstdCompression_PayloadDecompressesToOriginalProtobuf()
     {
@@ -821,7 +821,7 @@ public class OtlpGrpcExportClientTests
         return frame;
     }
 
-#if NET11_0_OR_GREATER
+#if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
     private static OtlpGrpcExportClient CreateZstdExportClient(HttpClient httpClient) =>
         new(
             new OtlpExporterOptions
@@ -1010,7 +1010,7 @@ public class OtlpGrpcExportClientTests
         }
     }
 
-#if NET11_0_OR_GREATER
+#if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
     private sealed class GrpcEncodingMessageHandler(Func<string?, StatusCode> getStatusCode, string[]? acceptEncodings = null) : HttpMessageHandler
     {
         public List<string?> GrpcEncodings { get; } = [];

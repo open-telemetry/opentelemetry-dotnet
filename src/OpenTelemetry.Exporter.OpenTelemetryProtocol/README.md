@@ -343,20 +343,9 @@ appBuilder.Services.AddOptions<OtlpExporterOptions>()
 > traces, the full URL will look like `http://your-custom-endpoint/v1/traces`.
 
 * `Compression`: Optionally compress the export payload. The default is no
-  compression. The supported compression options are `OtlpExportCompression.GZip`
-  and `OtlpExportCompression.Zstd`.
-
-  > [!NOTE]
-  > `OtlpExportCompression.Zstd` requires .NET 11 or later and is not available
-  > in when using Blazor. Where Zstandard is not available, GZip is used
-  > instead. Receivers are not required to support Zstandard, so if a receiver
-  > rejects a Zstandard-compressed request (with `415` for `http/protobuf`, or
-  > `UNIMPLEMENTED` for `grpc` unless the response's `grpc-accept-encoding`
-  > header lists `zstd`), the request is sent again using GZip, and GZip is then
-  > used for all further requests if that succeeds.
-  > If three requests in a row are rejected and then fail again using GZip,
-  > GZip is also used for all further requests, so that each request is not
-  > sent twice indefinitely.
+  compression. The only supported compression option is `OtlpExportCompression.GZip`.
+  Zstandard compression is available experimentally in pre-release builds targeting
+  .NET 11, see [Zstandard compression](#zstandard-compression).
 
 * `Headers`: Optional headers for the connection.
 
@@ -500,7 +489,7 @@ or reader
 
   | Environment variable             | `OtlpExporterOptions` property         |
   | ---------------------------------| ---------------------------------------|
-  | `OTEL_EXPORTER_OTLP_COMPRESSION` | `Compression` (`none`/`gzip`/`zstd`)   |
+  | `OTEL_EXPORTER_OTLP_COMPRESSION` | `Compression` (`none` or `gzip`)       |
   | `OTEL_EXPORTER_OTLP_ENDPOINT`    | `Endpoint`                             |
   | `OTEL_EXPORTER_OTLP_HEADERS`     | `Headers`                              |
   | `OTEL_EXPORTER_OTLP_PROTOCOL`    | `Protocol` (`grpc` or `http/protobuf`) |
@@ -538,7 +527,7 @@ or reader
 
   | Environment variable                  | `OtlpExporterOptions` property         | UseOtlpExporter | AddOtlpExporter |
   | --------------------------------------| ---------------------------------------|-----------------|-----------------|
-  | `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` | `Compression` (`none`/`gzip`/`zstd`)   | Supported       | Not supported   |
+  | `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` | `Compression` (`none` or `gzip`)       | Supported       | Not supported   |
   | `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`    | `Endpoint`                             | Supported       | Not supported   |
   | `OTEL_EXPORTER_OTLP_LOGS_HEADERS`     | `Headers`                              | Supported       | Not supported   |
   | `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL`    | `Protocol` (`grpc` or `http/protobuf`) | Supported       | Not supported   |
@@ -577,7 +566,7 @@ or reader
 
   | Environment variable                     | `OtlpExporterOptions` property         | UseOtlpExporter | AddOtlpExporter |
   | -----------------------------------------| ---------------------------------------|-----------------|-----------------|
-  | `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION` | `Compression` (`none`/`gzip`/`zstd`)   | Supported       | Not supported   |
+  | `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION` | `Compression` (`none` or `gzip`)       | Supported       | Not supported   |
   | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`    | `Endpoint`                             | Supported       | Not supported   |
   | `OTEL_EXPORTER_OTLP_METRICS_HEADERS`     | `Headers`                              | Supported       | Not supported   |
   | `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL`    | `Protocol` (`grpc` or `http/protobuf`) | Supported       | Not supported   |
@@ -601,7 +590,7 @@ or reader
 
   | Environment variable                    | `OtlpExporterOptions` property         | UseOtlpExporter | AddOtlpExporter |
   | ----------------------------------------| ---------------------------------------|-----------------|-----------------|
-  | `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` | `Compression` (`none`/`gzip`/`zstd`)   | Supported       | Not supported   |
+  | `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` | `Compression` (`none` or `gzip`)       | Supported       | Not supported   |
   | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`    | `Endpoint`                             | Supported       | Not supported   |
   | `OTEL_EXPORTER_OTLP_TRACES_HEADERS`     | `Headers`                              | Supported       | Not supported   |
   | `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL`    | `Protocol` (`grpc` or `http/protobuf`) | Supported       | Not supported   |
@@ -851,6 +840,36 @@ want to solicit feedback from the community.
     `logrecord.event.id` and `LogRecord.EventId.Name` as `logrecord.event.name`.
 
     Added in `1.7.0-alpha.1`.
+
+### Zstandard compression
+
+> [!NOTE]
+> Zstandard compression is only available in pre-release builds of this
+> package targeting .NET 11, and `OtlpExportCompression.Zstd` is covered by the
+> experimental API diagnostic [OTEL1006](https://github.com/open-telemetry/opentelemetry-dotnet/tree/main/docs/diagnostics/experimental-apis/README.md#otel1006).
+> It is not available in stable builds, which do not recognize `zstd` as a value
+> of the `OTEL_EXPORTER_OTLP_COMPRESSION` environment variables.
+
+[Zstandard](https://facebook.github.io/zstd/) (`zstd`) compression is
+proposed as an optional OTLP compression codec by
+[OTEP #5321](https://github.com/open-telemetry/opentelemetry-specification/pull/5321).
+It can be enabled by either:
+
+* Setting `OtlpExporterOptions.Compression` to `OtlpExportCompression.Zstd`.
+* Setting `OTEL_EXPORTER_OTLP_COMPRESSION` (or the signal-specific
+  `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION`, `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION`
+  or `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION`) to `zstd`.
+
+Zstandard compression requires .NET 11 or later and is not available when using
+Blazor. Where Zstandard is not available, GZip is used instead.
+
+Receivers are not required to support Zstandard, so if a receiver rejects a
+Zstandard-compressed request (with `415` for `http/protobuf`, or `UNIMPLEMENTED`
+for `grpc` unless the response's `grpc-accept-encoding` header lists `zstd`),
+the request is sent again using GZip, and GZip is then used for all further
+requests if that succeeds. If three requests in a row are rejected and then fail
+again using GZip, GZip is also used for all further requests, so that each
+request is not sent twice indefinitely.
 
 ## Troubleshooting
 

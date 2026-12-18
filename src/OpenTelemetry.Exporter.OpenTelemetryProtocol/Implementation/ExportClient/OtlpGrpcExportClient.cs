@@ -17,7 +17,9 @@ namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClie
 internal sealed class OtlpGrpcExportClient : OtlpExportClient
 {
     public const string GrpcStatusDetailsHeader = "grpc-status-details-bin";
+#if EXPOSE_EXPERIMENTAL_FEATURES
     public const string GrpcAcceptEncodingHeader = "grpc-accept-encoding";
+#endif
 
     // A gRPC message frame header is 5 bytes:
     //   byte 0     - Compression flag (0 = not compressed, 1 = compressed).
@@ -152,10 +154,12 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
                     throwOnMultipleValues: false);
             }
 
+            string? grpcAcceptEncodingHeader = null;
+
+#if EXPOSE_EXPERIMENTAL_FEATURES
             // The encodings the server supports are only needed to decide whether a request that
             // was rejected as UNIMPLEMENTED should be sent again with a different compression, and
             // the response is disposed of before that decision is made.
-            string? grpcAcceptEncodingHeader = null;
             if (status.StatusCode == StatusCode.Unimplemented)
             {
                 // The header may be sent as more than one field, so the values are joined rather
@@ -166,6 +170,7 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
                     GrpcProtocolHelpers.GetListHeaderValue(trailingHeaders, GrpcAcceptEncodingHeader);
             }
 
+#endif
             OpenTelemetryProtocolExporterEventSource.Log.ExportFailure(
                 this.Endpoint,
                 hasGrpcStatus ? "Export failed due to unexpected status code." : Status.NoReplyDetailMessage,
@@ -250,6 +255,7 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
         }
     }
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
     /// <inheritdoc/>
     /// <remarks>
     /// Servers that do not support a grpc-encoding return UNIMPLEMENTED and may list the encodings
@@ -261,6 +267,7 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
     protected override bool IsCompressionRejected(ExportClientResponse response) =>
         response is ExportClientGrpcResponse { Status.StatusCode: StatusCode.Unimplemented } grpcResponse &&
         !AcceptsEncoding(grpcResponse.GrpcAcceptEncodingHeader, "zstd");
+#endif
 
     protected override HttpContent CreateHttpContent(byte[] buffer, int contentLength, OtlpExportCompression compression) =>
         compression != OtlpExportCompression.None
@@ -268,8 +275,13 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
             : base.CreateHttpContent(buffer, contentLength, compression);
 
     private static string GetEncodingName(OtlpExportCompression compression) =>
+#if EXPOSE_EXPERIMENTAL_FEATURES
         compression == OtlpExportCompression.Zstd ? "zstd" : "gzip";
+#else
+        "gzip";
+#endif
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
     private static bool AcceptsEncoding(string? acceptEncodingHeader, string encoding)
     {
         if (acceptEncodingHeader is not { Length: > 0 })
@@ -288,6 +300,7 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
 
         return false;
     }
+#endif
 
     private static bool IsTransientNetworkError(HttpRequestException ex) =>
         ex.InnerException is SocketException { SocketErrorCode: SocketError.TimedOut or SocketError.ConnectionReset or SocketError.HostUnreachable or SocketError.ConnectionRefused };
@@ -311,7 +324,7 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
         compressedStream.Write(GrpcFrameHeader, 0, GrpcFrameHeader.Length);
 #endif
 
-#if NET11_0_OR_GREATER
+#if EXPOSE_EXPERIMENTAL_FEATURES && NET11_0_OR_GREATER
         if (compression == OtlpExportCompression.Zstd)
         {
             this.GetZstdCompressor().Compress(buffer.AsSpan(GrpcMessageHeaderSize, contentLength - GrpcMessageHeaderSize), compressedStream);

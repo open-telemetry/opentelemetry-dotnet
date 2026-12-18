@@ -17,6 +17,15 @@ Notes](../../RELEASENOTES.md).
   message for responses missing a gRPC status.
   ([#8243](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8243))
 
+* Added experimental support for Zstandard (`zstd`) compression, enabled by
+  setting `OtlpExporterOptions.Compression` to `OtlpExportCompression.Zstd` or
+  `OTEL_EXPORTER_OTLP_COMPRESSION` (or the signal-specific variants) to `zstd`.
+  It is only available in pre-release builds on .NET 11 or later, and if a
+  receiver rejects a Zstandard-compressed request it is sent again using GZip.
+  See [OTEL1006](https://github.com/open-telemetry/opentelemetry-dotnet/tree/main/docs/diagnostics/experimental-apis/README.md#otel1006)
+  for more details.
+  ([#TODO](https://github.com/open-telemetry/opentelemetry-dotnet/pull/TODO))
+
 ## 1.22.0
 
 Released 2026-Dec-14

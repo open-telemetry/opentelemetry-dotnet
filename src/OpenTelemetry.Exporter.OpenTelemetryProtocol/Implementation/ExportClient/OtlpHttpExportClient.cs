@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics.Tracing;
+#if EXPOSE_EXPERIMENTAL_FEATURES
 using System.Net;
+#endif
 #if NETFRAMEWORK
 using System.Net.Http;
 #endif
@@ -97,6 +99,7 @@ internal sealed class OtlpHttpExportClient : OtlpExportClient
         }
     }
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
     /// <inheritdoc/>
     /// <remarks>
     /// Receivers that do not support a Content-Encoding must return 415. A 400 is not treated as a
@@ -105,12 +108,13 @@ internal sealed class OtlpHttpExportClient : OtlpExportClient
     /// </remarks>
     protected override bool IsCompressionRejected(ExportClientResponse response) =>
         response is ExportClientHttpResponse { StatusCode: HttpStatusCode.UnsupportedMediaType };
+#endif
 
     protected override HttpContent CreateHttpContent(byte[] buffer, int contentLength, OtlpExportCompression compression) =>
         compression switch
         {
             OtlpExportCompression.GZip => new GZipHttpContent(buffer, contentLength, this.MediaTypeHeader),
-#if NET11_0_OR_GREATER
+#if EXPOSE_EXPERIMENTAL_FEATURES && NET11_0_OR_GREATER
             OtlpExportCompression.Zstd => new ZstdHttpContent(buffer, contentLength, this.MediaTypeHeader, this.GetZstdCompressor()),
 #endif
             _ => base.CreateHttpContent(buffer, contentLength, compression),

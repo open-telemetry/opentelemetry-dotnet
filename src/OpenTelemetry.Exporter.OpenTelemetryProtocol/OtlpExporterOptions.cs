@@ -358,9 +358,11 @@ public class OtlpExporterOptions : IOtlpExporterOptions
                 result = OtlpExportCompression.GZip;
                 return true;
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
             case "ZSTD":
                 result = OtlpExportCompression.Zstd;
                 return true;
+#endif
 
             default:
                 result = default;

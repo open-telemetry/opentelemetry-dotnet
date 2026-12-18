@@ -1,6 +1,11 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
+using System.Diagnostics.CodeAnalysis;
+using OpenTelemetry.Internal;
+#endif
+
 namespace OpenTelemetry.Exporter;
 
 /// <summary>
@@ -21,6 +26,7 @@ public enum OtlpExportCompression
     /// </summary>
     GZip = 1,
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
     /// <summary>
     /// Compress with Zstandard (zstd).
     /// </summary>
@@ -36,5 +42,7 @@ public enum OtlpExportCompression
     /// <see cref="GZip"/> is used for all subsequent requests.</item>
     /// </list>
     /// </remarks>
+    [Experimental(DiagnosticDefinitions.OtlpZstdCompressionExperimentalApi, UrlFormat = DiagnosticDefinitions.ExperimentalApiUrlFormat)]
     Zstd = 2,
+#endif
 }

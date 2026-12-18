@@ -439,6 +439,7 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
     internal void BatchExportedAsMultipleRequests(long itemCount, long maxRequestSizeBytes, long requestCount)
         => this.WriteEvent(47, itemCount, maxRequestSizeBytes, requestCount);
 
+#if EXPOSE_EXPERIMENTAL_FEATURES
     [Event(
         48,
         Message = "Zstandard compression is not supported on this platform. GZip compression will be used instead.",
@@ -461,6 +462,7 @@ internal sealed class OpenTelemetryProtocolExporterEventSource : EventSource, IC
         Level = EventLevel.Warning)]
     internal void ZstdCompressionRejected(string endpoint)
         => this.WriteEvent(49, endpoint);
+#endif
 
     private static string FormatStatus(Status status)
     {

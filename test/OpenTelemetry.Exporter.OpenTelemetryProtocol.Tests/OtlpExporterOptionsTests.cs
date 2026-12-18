@@ -186,9 +186,15 @@ public sealed class OtlpExporterOptionsTests : IDisposable
     [InlineData("none", OtlpExportCompression.None)]
     [InlineData("None", OtlpExportCompression.None)]
     [InlineData("NONE", OtlpExportCompression.None)]
+#if OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
     [InlineData("zstd", OtlpExportCompression.Zstd)]
     [InlineData("Zstd", OtlpExportCompression.Zstd)]
     [InlineData("ZSTD", OtlpExportCompression.Zstd)]
+#else
+    [InlineData("zstd", OtlpExportCompression.None)]
+    [InlineData("Zstd", OtlpExportCompression.None)]
+    [InlineData("ZSTD", OtlpExportCompression.None)]
+#endif
     public void OtlpExporterOptions_AppliesCompressionFromEnvironment(string value, OtlpExportCompression expected)
     {
         var values = new Dictionary<string, string?>
