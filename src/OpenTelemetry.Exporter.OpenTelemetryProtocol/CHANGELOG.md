@@ -24,7 +24,7 @@ Notes](../../RELEASENOTES.md).
   receiver rejects a Zstandard-compressed request it is sent again using GZip.
   See [OTEL1006](https://github.com/open-telemetry/opentelemetry-dotnet/tree/main/docs/diagnostics/experimental-apis/README.md#otel1006)
   for more details.
-  ([#TODO](https://github.com/open-telemetry/opentelemetry-dotnet/pull/TODO))
+  ([#8056](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8056))
 
 ## 1.22.0
 
