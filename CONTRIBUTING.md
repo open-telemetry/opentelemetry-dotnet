@@ -158,8 +158,8 @@ do this by:
      * Place the shared APIs in `.publicApi/PublicAPI.Shipped.txt` and
        `.publicApi/PublicAPI.Unshipped.txt`.
      * Create framework-specific files for API differences (e.g.,
-       `.publicApi/net462/PublicAPI.Shipped.txt` and
-       `.publicApi/net462/PublicAPI.Unshipped.txt`).
+       `.publicApi/net47/PublicAPI.Shipped.txt` and
+       `.publicApi/net47/PublicAPI.Unshipped.txt`).
 
 2. If you are using experimental APIs:
    * Follow the rules above, but create an additional layer in your folder

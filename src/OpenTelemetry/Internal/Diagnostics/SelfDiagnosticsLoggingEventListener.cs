@@ -272,7 +272,7 @@ internal sealed class SelfDiagnosticsLoggingEventListener : EventListener
             return;
         }
 
-#if NETSTANDARD2_0 || NET462
+#if NETSTANDARD2_0 || NETFRAMEWORK
         var timestamp = DateTime.UtcNow; // best effort in absence of real event timestamp
         var osThreadId = 0L;
 #else

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+    <Suppression>
+        <DiagnosticId>CP0001</DiagnosticId>
+        <Target>T:OpenTelemetry.Context.RemotingRuntimeContextSlot`1</Target>
+        <Left>lib/net462/OpenTelemetry.Api.dll</Left>
+        <Right>lib/netstandard2.0/OpenTelemetry.Api.dll</Right>
+        <IsBaselineSuppression>true</IsBaselineSuppression>
+    </Suppression>
+</Suppressions>
