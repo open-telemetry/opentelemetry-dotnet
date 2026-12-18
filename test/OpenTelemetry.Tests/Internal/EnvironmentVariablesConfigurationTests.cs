@@ -147,6 +147,7 @@ public class EnvironmentVariablesConfigurationTests
     [Theory]
     [InlineData("resource")]
     [InlineData("traces")]
+    [InlineData("sampler")]
     [InlineData("logs")]
     [InlineData("metrics")]
     [InlineData("services")]
@@ -164,6 +165,7 @@ public class EnvironmentVariablesConfigurationTests
             {
                 "resource" => ResourceBuilder.CreateEmpty().AddEnvironmentVariableDetector().Build(),
                 "traces" => new BatchExportActivityProcessorOptions(),
+                "sampler" => new SamplerOptions(),
                 "logs" => new BatchExportLogRecordProcessorOptions(),
                 "metrics" => new PeriodicExportingMetricReaderOptions(),
                 "services" => services.GetRequiredService<IConfiguration>(),
@@ -183,6 +185,11 @@ public class EnvironmentVariablesConfigurationTests
 
             case BatchExportActivityProcessorOptions options:
                 Assert.Equal(2048, options.MaxQueueSize);
+                break;
+
+            case SamplerOptions options:
+                Assert.Null(options.Type);
+                Assert.Null(options.TraceIdRatio);
                 break;
 
             case BatchExportLogRecordProcessorOptions options:
