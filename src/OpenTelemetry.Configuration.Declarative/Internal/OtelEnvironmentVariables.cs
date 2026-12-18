@@ -6,8 +6,7 @@ using System.Runtime.InteropServices;
 namespace OpenTelemetry.Configuration.Declarative;
 
 /// <summary>
-/// OTel specification-defined environment variable names read by the SDK via
-/// <see cref="Microsoft.Extensions.Configuration.IConfiguration"/>.
+/// OTel environment variable names referenced by declarative configuration.
 /// </summary>
 internal static class OtelEnvironmentVariables
 {
@@ -42,13 +41,33 @@ internal static class OtelEnvironmentVariables
     internal const string ConfigFile = "OTEL_CONFIG_FILE";
 
     /// <summary>
+    /// The minimum level of SDK self-diagnostics.
+    /// </summary>
+    internal const string LogLevel = "OTEL_LOG_LEVEL";
+
+    /// <summary>
+    /// The self-diagnostics outputs, as a comma-separated list.
+    /// </summary>
+    internal const string SelfDiagnosticsSinks = "OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS";
+
+    /// <summary>
+    /// The self-diagnostics log directory.
+    /// </summary>
+    internal const string SelfDiagnosticsLogDirectory = "OTEL_DOTNET_SELF_DIAGNOSTICS_LOG_DIRECTORY";
+
+    /// <summary>
+    /// How much of the environment is written at the top of each self-diagnostics log file.
+    /// </summary>
+    internal const string SelfDiagnosticsEnvironmentVariables = "OTEL_DOTNET_SELF_DIAGNOSTICS_ENV_VARS";
+
+    /// <summary>
     /// The prefix shared by all specification-defined OTel environment variables.
     /// </summary>
     internal const string Prefix = "OTEL_";
 
     /// <summary>
-    /// The prefix used by .NET-specific OTel environment variables that are exempt from strict
-    /// mode masking until each graduates into the declarative configuration document.
+    /// The prefix used by .NET-specific OTel environment variables. They are exempt from strict mode
+    /// masking unless the declarative configuration document can state the same setting.
     /// </summary>
     internal const string DotNetPrefix = "OTEL_DOTNET_";
 

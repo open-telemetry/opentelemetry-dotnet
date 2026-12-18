@@ -16,18 +16,29 @@ namespace OpenTelemetry.Configuration.Declarative;
 internal static class StrictModeKeyScope
 {
     /// <summary>
-    /// The configuration paths the SDK binds into options. Each is masked as a whole path: the key
-    /// equals the path or sits beneath it, so settings applications define elsewhere under
+    /// The configuration section the Console exporter binds to <c>ConsoleExporterOptions</c>.
+    /// </summary>
+    private const string ConsoleExporterSectionPath = "OpenTelemetry:Exporters:Console";
+
+    /// <summary>
+    /// The configuration section core binds to <c>SelfDiagnosticsOptions</c>.
+    /// </summary>
+    private const string SelfDiagnosticsSectionPath = "OpenTelemetry:SelfDiagnostics";
+
+    /// <summary>
+    /// Gets the configuration paths the SDK binds into options. Each is masked as a whole path: the
+    /// key equals the path or sits beneath it, so settings applications define elsewhere under
     /// <c>OpenTelemetry</c> stay visible. Only paths the SDK currently binds are listed.
     /// </summary>
 #if NET
-    private static readonly FrozenSet<string> ReservedSectionPaths = FrozenSet.ToFrozenSet(
-        ["OpenTelemetry:Exporters:Console"],
+    internal static FrozenSet<string> ReservedSectionPaths { get; } = FrozenSet.ToFrozenSet(
+        [ConsoleExporterSectionPath, SelfDiagnosticsSectionPath],
         StringComparer.OrdinalIgnoreCase);
 #else
-    private static readonly HashSet<string> ReservedSectionPaths = new(StringComparer.OrdinalIgnoreCase)
+    internal static HashSet<string> ReservedSectionPaths { get; } = new(StringComparer.OrdinalIgnoreCase)
     {
-        "OpenTelemetry:Exporters:Console",
+        ConsoleExporterSectionPath,
+        SelfDiagnosticsSectionPath,
     };
 #endif
 
@@ -37,8 +48,8 @@ internal static class StrictModeKeyScope
     /// <param name="key">The configuration key, as seen by <see cref="IConfigurationProvider"/>.</param>
     /// <returns>
     /// <see langword="true"/> when the key is a reserved SDK section path or beneath one, or when
-    /// its first segment starts with <c>OTEL_</c>, is not <c>OTEL_CONFIG_FILE</c>, and does not
-    /// start with <c>OTEL_DOTNET_</c>.
+    /// its first segment is an <c>OTEL_</c> environment variable other than <c>OTEL_CONFIG_FILE</c>
+    /// and the <c>OTEL_DOTNET_</c> variables the document cannot state.
     /// </returns>
     internal static bool IsInScope(string key)
     {
@@ -53,9 +64,24 @@ internal static class StrictModeKeyScope
         var separatorIndex = key.IndexOf(ConfigurationPath.KeyDelimiter, StringComparison.Ordinal);
         var segment = key.AsSpan(0, separatorIndex < 0 ? key.Length : separatorIndex);
 
-        return segment.StartsWith(OtelEnvironmentVariables.Prefix, StringComparison.OrdinalIgnoreCase)
-            && !segment.Equals(OtelEnvironmentVariables.ConfigFile, StringComparison.OrdinalIgnoreCase)
-            && !segment.StartsWith(OtelEnvironmentVariables.DotNetPrefix, StringComparison.OrdinalIgnoreCase);
+        return IsOwnedEnvironmentVariable(segment);
+    }
+
+    private static bool IsOwnedEnvironmentVariable(ReadOnlySpan<char> name)
+    {
+        if (!name.StartsWith(OtelEnvironmentVariables.Prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (name.StartsWith(OtelEnvironmentVariables.DotNetPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return name.Equals(OtelEnvironmentVariables.SelfDiagnosticsSinks, StringComparison.OrdinalIgnoreCase)
+                || name.Equals(OtelEnvironmentVariables.SelfDiagnosticsLogDirectory, StringComparison.OrdinalIgnoreCase)
+                || name.Equals(OtelEnvironmentVariables.SelfDiagnosticsEnvironmentVariables, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return !name.Equals(OtelEnvironmentVariables.ConfigFile, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsPathOrDescendant(string key, string path) =>

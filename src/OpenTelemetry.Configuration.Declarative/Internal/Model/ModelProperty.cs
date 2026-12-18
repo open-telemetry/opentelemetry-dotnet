@@ -7,7 +7,7 @@ namespace OpenTelemetry.Configuration.Declarative;
 
 /// <summary>
 /// A three-state wrapper for a declarative-configuration value: <see cref="ModelPropertyState.Absent"/>,
-/// <see cref="ModelPropertyState.Null"/>, or <see cref="ModelPropertyState.Present"/>.
+/// <see cref="ModelPropertyState.PresentNull"/>, or <see cref="ModelPropertyState.Present"/>.
 /// </summary>
 /// <remarks>
 /// Nullable value/reference types cannot express the absent-versus-present-null distinction for scalar
@@ -26,7 +26,7 @@ internal readonly struct ModelProperty<T>
     /// <summary>
     /// A <see cref="ModelProperty{T}"/> whose key appeared with a null value.
     /// </summary>
-    public static readonly ModelProperty<T> Null = new(ModelPropertyState.Null, default);
+    public static readonly ModelProperty<T> PresentNull = new(ModelPropertyState.PresentNull, default);
 
     private readonly T? value;
 
@@ -49,7 +49,7 @@ internal readonly struct ModelProperty<T>
     /// <summary>
     /// Gets a value indicating whether the key appeared with a null value.
     /// </summary>
-    public bool IsNull => this.State == ModelPropertyState.Null;
+    public bool IsPresentNull => this.State == ModelPropertyState.PresentNull;
 
     /// <summary>
     /// Gets a value indicating whether the key appeared with a value.
@@ -76,6 +76,34 @@ internal readonly struct ModelProperty<T>
     /// A <see cref="ModelProperty{T}"/> holding the supplied <paramref name="value"/>.
     /// </returns>
     public static ModelProperty<T> Create(T value) => new(ModelPropertyState.Present, value);
+
+    /// <summary>
+    /// Transforms the present value, preserving absent and present-null states without invoking <paramref name="selector"/>.
+    /// </summary>
+    /// <typeparam name="TResult">The type of the transformed value.</typeparam>
+    /// <param name="selector">The transformation to apply to the present value.</param>
+    /// <returns>The transformed property, or the original absent or present-null state.</returns>
+    public ModelProperty<TResult> Map<TResult>(Func<T, TResult> selector) =>
+        this.State switch
+        {
+            ModelPropertyState.Present => ModelProperty<TResult>.Create(selector(this.value!)),
+            ModelPropertyState.PresentNull => ModelProperty<TResult>.PresentNull,
+            _ => ModelProperty<TResult>.Absent,
+        };
+
+    /// <summary>
+    /// Transforms the present value into a property, preserving absent and present-null states without invoking <paramref name="selector"/>.
+    /// </summary>
+    /// <typeparam name="TResult">The type of the resulting property's value.</typeparam>
+    /// <param name="selector">The property-producing transformation to apply to the present value.</param>
+    /// <returns>The property returned by <paramref name="selector"/>, or the original absent or present-null state.</returns>
+    public ModelProperty<TResult> Bind<TResult>(Func<T, ModelProperty<TResult>> selector) =>
+        this.State switch
+        {
+            ModelPropertyState.Present => selector(this.value!),
+            ModelPropertyState.PresentNull => ModelProperty<TResult>.PresentNull,
+            _ => ModelProperty<TResult>.Absent,
+        };
 
     /// <summary>
     /// Gets the present value if there is one.

@@ -223,7 +223,7 @@ internal sealed class OpenTelemetryDeclarativeConfigurationEventSource : EventSo
     [Event(
         49,
         Message = "Declarative config: the sampler in '{0}' ('{1}', line {2}, column {3}) is not used, because a sampler set in code takes precedence. The sampler in use is of type '{4}'.",
-        Level = EventLevel.Warning)]
+        Level = EventLevel.Informational)]
     public void SamplerReplacedByCode(string filePath, string propertyPath, long line, long column, string replacingSamplerType) =>
         this.WriteEvent(49, filePath, propertyPath, line, column, replacingSamplerType);
 
