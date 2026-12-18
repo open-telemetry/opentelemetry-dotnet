@@ -6,6 +6,7 @@ using System.Net.Http;
 #endif
 using System.Diagnostics.Tracing;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation;
+using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient.Grpc;
 using OpenTelemetry.PersistentStorage.Abstractions;
 using OpenTelemetry.PersistentStorage.FileSystem;
@@ -16,6 +17,8 @@ namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Tests;
 [Collection(EventSourceCollectionDefinition.Name)]
 public class EventSourceTests
 {
+    private const string UnexpectedStatusCodeMessage = "Export failed due to unexpected status code.";
+
     [Fact]
     public void EventSourceTests_OpenTelemetryProtocolExporterEventSource() =>
         EventSourceTestHelper.ValidateEventSourceIds<OpenTelemetryProtocolExporterEventSource>();
@@ -118,4 +121,131 @@ public class EventSourceTests
     [Fact]
     public void EventSourceTests_PersistentStorageEventSource_WritesEvents() =>
         EventSourceTestHelper.ExerciseEventSource<PersistentStorageEventSource>();
+
+    [Fact]
+    public void EventSourceTests_ExportFailure_OmitsPeerStatusTextAndExceptionMessage()
+    {
+        const int ExportFailureEventId = 23;
+        const string PeerStatusDetail = "peer-supplied-secret-detail";
+        const string PeerMalformedHeader = "peer-secret-header-value";
+
+        using var listener = new TestEventListener(OpenTelemetryProtocolExporterEventSource.Log, EventLevel.Error);
+
+        var endpoint = new Uri("https://user:secret@example.com:4317/v1/traces?api-key=abc123");
+        var log = OpenTelemetryProtocolExporterEventSource.Log;
+
+        log.ExportFailure(
+            endpoint,
+            "Export failed due to unexpected status code.",
+            new Status(StatusCode.PermissionDenied, PeerStatusDetail));
+
+        log.ExportFailure(
+            endpoint,
+            "Export failed due to unexpected status code.",
+            new Status(
+                StatusCode.Internal,
+                $"Unexpected grpc-status value: {PeerMalformedHeader}",
+                new InvalidOperationException($"Unexpected grpc-status value: {PeerMalformedHeader}")));
+
+        var events = listener.CurrentMessages.Where(e => e.EventId == ExportFailureEventId).ToArray();
+        Assert.Equal(2, events.Length);
+
+        Assert.Collection(
+            events[0].Payload!,
+            uri => Assert.Equal("https://example.com:4317/v1/traces", uri),
+            msg => Assert.Equal("Export failed due to unexpected status code.", msg),
+            status =>
+            {
+                var statusText = Assert.IsType<string>(status);
+                Assert.Equal("Status(StatusCode=\"PermissionDenied\")", statusText);
+                Assert.DoesNotContain(PeerStatusDetail, statusText, StringComparison.Ordinal);
+            });
+
+        Assert.Collection(
+            events[1].Payload!,
+            uri => Assert.Equal("https://example.com:4317/v1/traces", uri),
+            msg => Assert.Equal("Export failed due to unexpected status code.", msg),
+            status =>
+            {
+                var statusText = Assert.IsType<string>(status);
+                Assert.Equal($"Status(StatusCode=\"Internal\", DebugException=\"{nameof(InvalidOperationException)}\")", statusText);
+                Assert.DoesNotContain(PeerMalformedHeader, statusText, StringComparison.Ordinal);
+            });
+    }
+
+    [Theory]
+    [InlineData("7", "remote%20sensitive%20detail", UnexpectedStatusCodeMessage, "Status(StatusCode=\"PermissionDenied\")")]
+    [InlineData(
+        "malformed-secret-status",
+        null,
+        UnexpectedStatusCodeMessage,
+        "Status(StatusCode=\"Internal\", DebugException=\"InvalidOperationException\")")]
+    [InlineData(null, null, Status.NoReplyDetailMessage, "Status(StatusCode=\"Internal\")")]
+    [InlineData("13", Status.NoReplyDetailMessage, UnexpectedStatusCodeMessage, "Status(StatusCode=\"Internal\")")]
+    [InlineData("123456789", null, UnexpectedStatusCodeMessage, "Status(StatusCode=\"Unknown\")")]
+    public void EventSourceTests_OtlpGrpcExportClient_ExportFailure_ReportsSafeStatus(
+        string? grpcStatusHeader,
+        string? grpcMessageHeader,
+        string expectedMessage,
+        string expectedStatusPayload)
+    {
+        const int ExportFailureEventId = 23;
+
+        using var listener = new TestEventListener(OpenTelemetryProtocolExporterEventSource.Log, EventLevel.Error);
+        using var handler = new StubGrpcResponseHandler(grpcStatusHeader, grpcMessageHeader);
+        using var httpClient = new HttpClient(handler, disposeHandler: false);
+
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions { Endpoint = new Uri("http://localhost:4317") },
+            httpClient,
+            string.Empty);
+
+        byte[] emptyGrpcFrame = [0, 0, 0, 0, 0];
+        var response = exportClient.SendExportRequest(
+            emptyGrpcFrame,
+            emptyGrpcFrame.Length,
+            DateTime.UtcNow.AddSeconds(30),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+
+        var exportFailure = Assert.Single(listener.CurrentMessages, e => e.EventId == ExportFailureEventId);
+        Assert.Collection(
+            exportFailure.Payload!,
+            endpoint => Assert.Equal("http://localhost:4317", endpoint),
+            message => Assert.Equal(expectedMessage, message),
+            status => Assert.Equal(expectedStatusPayload, status));
+    }
+
+    private sealed class StubGrpcResponseHandler(string? grpcStatus, string? grpcMessage) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(this.CreateResponse(request));
+
+#if NET
+        protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+            => this.CreateResponse(request);
+#endif
+
+        private HttpResponseMessage CreateResponse(HttpRequestMessage request)
+        {
+            var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = new ByteArrayContent([0]),
+            };
+
+            if (grpcStatus != null)
+            {
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.StatusTrailer, grpcStatus);
+            }
+
+            if (grpcMessage != null)
+            {
+                response.Headers.TryAddWithoutValidation(GrpcProtocolHelpers.MessageTrailer, grpcMessage);
+            }
+
+            return response;
+        }
+    }
 }

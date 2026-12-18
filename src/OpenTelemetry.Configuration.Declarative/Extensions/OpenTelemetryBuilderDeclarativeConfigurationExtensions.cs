@@ -126,7 +126,7 @@ public static class OpenTelemetryBuilderDeclarativeConfigurationExtensions
         // On the remaining paths the configuration is built later, so read the file now, before any
         // service is changed. A document from configuration shared into this application is only
         // found once the configuration is built; activation then follows this call's file.
-        var candidateTracing = ReadTracerProviderConfiguration(candidateAccessor);
+        var candidateTracing = BindDocumentAtRegistration(candidateAccessor);
 
         // Explicit singleton registration. Resolving IConfiguration first is what makes the scan
         // meaningful: the source below is only inserted while the configuration is being built, so
@@ -230,7 +230,7 @@ public static class OpenTelemetryBuilderDeclarativeConfigurationExtensions
         TracerProviderSection? tracing;
         try
         {
-            tracing = ReadTracerProviderConfiguration(registeredAccessor);
+            tracing = BindDocumentAtRegistration(registeredAccessor);
         }
         catch
         {
@@ -253,8 +253,17 @@ public static class OpenTelemetryBuilderDeclarativeConfigurationExtensions
         CompleteDeclarativeConfigurationRegistration(builder, filePath, registeredAccessor, tracing);
     }
 
-    private static TracerProviderSection? ReadTracerProviderConfiguration(DeclarativeConfigurationDocumentAccessor accessor) =>
-        TracerProviderConfigurationBinder.Bind(accessor.GetDocumentForPipeline().Properties);
+    // Checks the shape of the sections applied at provider build, so that a badly shaped section
+    // fails at the UseDeclarativeConfiguration call. Returns the tracer_provider section.
+    private static TracerProviderSection? BindDocumentAtRegistration(DeclarativeConfigurationDocumentAccessor accessor)
+    {
+        var properties = accessor.GetDocumentForPipeline().Properties;
+
+        // Propagator names are resolved when the first provider is built.
+        _ = PropagatorConfigurationBinder.Bind(properties);
+
+        return TracerProviderConfigurationBinder.Bind(properties);
+    }
 
     private static void CompleteDeclarativeConfigurationRegistration(
         IOpenTelemetryBuilder builder,
@@ -290,6 +299,13 @@ public static class OpenTelemetryBuilderDeclarativeConfigurationExtensions
 
         // Inserted first, so that a sampler set in code replaces the document's whatever the call order.
         services.Insert(0, ServiceDescriptor.Singleton<IConfigureTracerProviderBuilder>(new DeclarativeSamplerConfigurationApplier()));
+
+        // The propagator is applied when the first provider of any signal is built, ahead of every
+        // other callback, so that instrumentation created in later callbacks reads it.
+        services.TryAddSingleton<DeclarativePropagatorApplier>();
+        services.Insert(0, ServiceDescriptor.Singleton<IConfigureLoggerProviderBuilder>(sp => sp.GetRequiredService<DeclarativePropagatorApplier>()));
+        services.Insert(0, ServiceDescriptor.Singleton<IConfigureMeterProviderBuilder>(sp => sp.GetRequiredService<DeclarativePropagatorApplier>()));
+        services.Insert(0, ServiceDescriptor.Singleton<IConfigureTracerProviderBuilder>(sp => sp.GetRequiredService<DeclarativePropagatorApplier>()));
 
         if (tracing is not null)
         {
