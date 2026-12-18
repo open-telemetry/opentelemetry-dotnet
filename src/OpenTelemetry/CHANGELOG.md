@@ -21,6 +21,12 @@ Notes](../../RELEASENOTES.md).
   and exponential histograms with the metrics SDK specification.
   ([#7759](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7759))
 
+* Fixed a dropped activity started from an explicit parent context, with no
+  `Activity.Current` from the same trace, returning `null` and so causing its
+  children to be sampled as orphaned new roots. An unsampled `Activity` is now
+  created instead.
+  ([#8269](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8269))
+
 ## 1.22.0
 
 Released 2026-Dec-14
