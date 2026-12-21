@@ -1,0 +1,1 @@
+[OTEL1006]OpenTelemetry.Exporter.OtlpExportCompression.Zstd = 2 -> OpenTelemetry.Exporter.OtlpExportCompression
