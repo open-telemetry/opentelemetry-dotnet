@@ -311,11 +311,11 @@ internal sealed class OpenTelemetrySdkEventSource : EventSource, IConfigurationE
     public void MetricInstrumentRemoved(string instrumentName, string meterName)
         => this.WriteEvent(53, instrumentName, meterName);
 
-    [Event(54, Message = "OTEL_TRACES_SAMPLER configuration was found but the value '{0}' is invalid and will be ignored.", Level = EventLevel.Warning)]
+    [Event(54, Message = "The trace sampler type '{0}' is not supported and will be ignored. Set OTEL_TRACES_SAMPLER or SamplerOptions.Type to a supported value.", Level = EventLevel.Warning)]
     public void TracesSamplerConfigInvalid(string configValue)
         => this.WriteEvent(54, configValue);
 
-    [Event(55, Message = "OTEL_TRACES_SAMPLER_ARG configuration was found but the value '{0}' is invalid and will be ignored, default of value of '1.0' will be used.", Level = EventLevel.Warning)]
+    [Event(55, Message = "The trace sampler ratio '{0}' is invalid and will be ignored. The default value of '1.0' will be used. Set OTEL_TRACES_SAMPLER_ARG or SamplerOptions.TraceIdRatio to a value from 0.0 to 1.0, inclusive.", Level = EventLevel.Warning)]
     public void TracesSamplerArgConfigInvalid(string configValue)
         => this.WriteEvent(55, configValue);
 
