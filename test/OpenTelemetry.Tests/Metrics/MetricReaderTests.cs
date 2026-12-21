@@ -1,6 +1,7 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Diagnostics.Tracing;
 using OpenTelemetry.Internal;
@@ -326,6 +327,97 @@ public class MetricReaderTests
         Assert.NotNull(secondCall);
         Assert.False(await secondCall);
         Assert.Equal(2, Volatile.Read(ref exportCount));
+    }
+
+    [Fact]
+    public async Task Collect_WhenCollectionWaitedForRunsOutOfTime_ReturnsFalse()
+    {
+        const int FirstCallTimeoutMilliseconds = 100;
+
+        using var callbackStarted = new ManualResetEventSlim();
+        using var allowCallbackToFinish = new ManualResetEventSlim();
+        using var callWaiting = new ManualResetEventSlim();
+
+        var callbackCount = 0;
+        var exportCount = 0;
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var exporter = new DelegatingExporter<Metric>();
+#pragma warning restore CA2000 // Dispose objects before losing scope
+        exporter.OnExportFunc = _ =>
+        {
+            Interlocked.Increment(ref exportCount);
+            return ExportResult.Success;
+        };
+
+#pragma warning disable CA2000 // Dispose objects before losing scope
+        var reader = new BaseExportingMetricReader(exporter)
+        {
+            TemporalityPreference = MetricReaderTemporalityPreference.Delta,
+        };
+#pragma warning restore CA2000 // Dispose objects before losing scope
+
+        using var meter = new Meter(Utils.GetCurrentMethodName());
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddReader(reader)
+            .Build();
+
+        using var listener = new MetricReaderEventListener(message =>
+        {
+            if (string.Equals(message, WaitingForCollectionMessage, StringComparison.Ordinal))
+            {
+                callWaiting.Set();
+            }
+        });
+
+        // Holds the first collection before it takes its snapshot, until its timeout has elapsed
+        meter.CreateObservableGauge("test_gauge", () =>
+        {
+            if (Interlocked.Increment(ref callbackCount) == 1)
+            {
+                var callbackStopwatch = Stopwatch.StartNew();
+                callbackStarted.Set();
+                allowCallbackToFinish.Wait(TimeSpan.FromSeconds(30));
+
+                while (callbackStopwatch.ElapsedMilliseconds <= FirstCallTimeoutMilliseconds)
+                {
+                    Thread.Sleep(10);
+                }
+            }
+
+            return 1;
+        });
+
+        var counter = meter.CreateCounter<long>("test_counter");
+
+        var firstCall = RunOnDedicatedThread(() => provider.ForceFlush(FirstCallTimeoutMilliseconds));
+        Task<bool>? secondCall = null;
+
+        try
+        {
+            Assert.True(callbackStarted.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+            // Recorded before the second call, and taken by the snapshot of the first collection
+            counter.Add(1);
+
+            secondCall = RunOnDedicatedThread(() => provider.ForceFlush());
+
+            Assert.True(callWaiting.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            allowCallbackToFinish.Set();
+        }
+
+        // The first collection runs out of time without exporting
+        Assert.False(await firstCall);
+
+        // The second call's own collection succeeds, but the first collection may have taken
+        // the measurement recorded before the second call without exporting it.
+        Assert.NotNull(secondCall);
+        Assert.False(await secondCall);
+        Assert.Equal(1, Volatile.Read(ref exportCount));
     }
 
     [Fact]

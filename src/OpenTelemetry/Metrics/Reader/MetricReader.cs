@@ -115,7 +115,9 @@ public abstract partial class MetricReader : IDisposable
     /// </param>
     /// <returns>
     /// Returns <c>true</c> when metrics collection succeeded; otherwise,
-    /// <c>false</c>.
+    /// <c>false</c>. Also returns <c>false</c> if a collection which ran while
+    /// this call was waiting failed, because that collection may have taken
+    /// measurements recorded before the call.
     /// </returns>
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when the <c>timeoutMilliseconds</c> is smaller than -1.
@@ -344,6 +346,7 @@ public abstract partial class MetricReader : IDisposable
 
                         if (timeoutMilliseconds == 0)
                         {
+                            OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect failed.");
                             return false;
                         }
                     }
@@ -356,7 +359,8 @@ public abstract partial class MetricReader : IDisposable
 
             // The collection in progress may have taken its snapshot before this call was made,
             // so its result cannot be used for this call. Wait for it to finish and then run a
-            // new collection.
+            // new collection. Waiting calls are not queued: when a collection finishes, whichever
+            // call takes the lock first runs the next one, which may be a call made after this one.
             OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect waiting for the collection in progress to finish.");
 
             var remainingMilliseconds = timeoutMilliseconds == Timeout.Infinite
@@ -366,6 +370,7 @@ public abstract partial class MetricReader : IDisposable
             if (remainingMilliseconds == 0 ||
                 Task.WaitAny([collectionInProgress.Task, this.shutdownTcs.Task], remainingMilliseconds) != 0)
             {
+                OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect failed.");
                 return false;
             }
 
