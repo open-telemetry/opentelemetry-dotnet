@@ -97,9 +97,25 @@ public class ProtobufOtlpSerializerDirtyLengthTests
         Assert.True(dirtyLength > writePosition, $"{dirtyLength} <= {writePosition}");
     }
 
-    private static IEnumerable<KeyValuePair<string, object?>> ThrowAfterLongEntry()
+    private static Dictionary<string, object?> ThrowAfterLongEntry()
     {
-        yield return new("inner", new string('v', 1024));
-        throw new InvalidOperationException("Nope.");
+        var entries = new Dictionary<string, object?>
+        {
+            ["inner"] = new string('v', 1024),
+        };
+
+        // Mutating the dictionary while it is being written invalidates the enumerator
+        // after the long entry has been serialized, forcing a rollback past the payload.
+        entries["mutate"] = new MutatingValue(entries);
+        return entries;
+    }
+
+    private sealed class MutatingValue(Dictionary<string, object?> entries)
+    {
+        public override string ToString()
+        {
+            entries["extra"] = 1;
+            return "mutated";
+        }
     }
 }

@@ -265,11 +265,18 @@ internal sealed class ProtobufOtlpTagWriter : TagWriter<ProtobufOtlpTagWriter.Ot
         return true;
     }
 
-    protected override void WriteKvListTag(ref OtlpTagWriterState state, string key, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength)
+    protected override void WriteKvListTag(ref OtlpTagWriterState state, string key, object source, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength)
     {
-        if (!this.TryDeduplicateKvList(ref state, kvList, out var entries))
+        if (!this.TryDeduplicateKvList(source, kvList, out var entries))
         {
-            throw new ArgumentException("The map has too many entries to be written.");
+            if (state.IsNestedInArray)
+            {
+                throw new ArgumentException("The map has too many entries to be written.");
+            }
+
+            this.WriteStringTag(ref state, key, "TRUNCATED".AsSpan());
+            this.OnUnsupportedTagDropped(key, source.GetType().ToString());
+            return;
         }
 
         var startPosition = state.WritePosition;
@@ -393,13 +400,10 @@ internal sealed class ProtobufOtlpTagWriter : TagWriter<ProtobufOtlpTagWriter.Ot
         => state.DirtyLength = Math.Max(state.DirtyLength, Math.Min(position, state.Buffer.Length));
 
     private bool TryDeduplicateKvList(
-        ref OtlpTagWriterState state,
+        object source,
         IEnumerable<KeyValuePair<string, object?>> kvList,
         out IEnumerable<KeyValuePair<string, object?>> entries)
-    {
-        var maxEntries = state.IsNestedInArray ? this.arrayTagWriter.MaxNestedObjectEntries : long.MaxValue;
-        return TryDeduplicateKeys(kvList, maxEntries, out entries);
-    }
+        => TryDeduplicateKeys(kvList, source, this.arrayTagWriter.MaxNestedObjectEntries, out entries);
 
     private void WriteKvListValue(
         ref OtlpTagWriterState state,
@@ -430,9 +434,20 @@ internal sealed class ProtobufOtlpTagWriter : TagWriter<ProtobufOtlpTagWriter.Ot
                 state.WritePosition += ReserveSizeForLength;
 
                 // Drop a tag if we fail to write it, and reset the position to the start of the entry to overwrite the reserved tag and length for the next entry.
-                var written = state.IsNestedInArray && kvp.Value is Array array && array.GetType() != typeof(byte[])
-                    ? this.TryWriteNestedArrayEntry(ref state, kvp.Key, array, tagValueMaxLength)
-                    : this.TryWriteTag(ref state, kvp.Key, kvp.Value, tagValueMaxLength);
+                bool written;
+                if (state.IsNestedInArray
+                    && kvp.Value is Array array
+                    && array.GetType() != typeof(byte[])
+                    && kvp.Value is not IEnumerable<KeyValuePair<string, object?>>
+                    && kvp.Value is not IEnumerable<KeyValuePair<string, string?>>)
+                {
+                    written = this.TryWriteNestedArrayEntry(ref state, kvp.Key, array, tagValueMaxLength);
+                }
+                else
+                {
+                    written = this.TryWriteTag(ref state, kvp.Key, kvp.Value, tagValueMaxLength);
+                }
+
                 if (!written)
                 {
                     RollBackTo(ref state, startEntryPosition);
@@ -479,16 +494,25 @@ internal sealed class ProtobufOtlpTagWriter : TagWriter<ProtobufOtlpTagWriter.Ot
             Buffer = state.Buffer,
             WritePosition = state.WritePosition,
         };
-        if (this.TryWriteNestedArrayElements(ref arrayState, array, tagValueMaxLength))
+        try
         {
-            state.WritePosition = arrayState.WritePosition;
-            ProtobufSerializer.WriteReservedLength(state.Buffer, arrayLengthPos, state.WritePosition - (arrayLengthPos + ReserveSizeForLength));
-            ProtobufSerializer.WriteReservedLength(state.Buffer, anyValueLengthPos, state.WritePosition - (anyValueLengthPos + ReserveSizeForLength));
-            return true;
-        }
+            if (this.TryWriteNestedArrayElements(ref arrayState, array, tagValueMaxLength))
+            {
+                state.WritePosition = arrayState.WritePosition;
+                ProtobufSerializer.WriteReservedLength(state.Buffer, arrayLengthPos, state.WritePosition - (arrayLengthPos + ReserveSizeForLength));
+                ProtobufSerializer.WriteReservedLength(state.Buffer, anyValueLengthPos, state.WritePosition - (anyValueLengthPos + ReserveSizeForLength));
+                return true;
+            }
 
-        RollBackTo(ref state, startPosition);
-        return this.TryWriteToStringTag(ref state, key, array, tagValueMaxLength);
+            RollBackTo(ref state, startPosition);
+            return this.TryWriteToStringTag(ref state, key, array, tagValueMaxLength);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not IndexOutOfRangeException and not ArgumentException)
+        {
+            RollBackTo(ref state, startPosition);
+            this.OnUnsupportedTagDropped(key, array.GetType().ToString());
+            return false;
+        }
     }
 
     internal struct OtlpTagWriterState
@@ -532,8 +556,6 @@ internal sealed class ProtobufOtlpTagWriter : TagWriter<ProtobufOtlpTagWriter.Ot
         }
 
         public override long MaxNestedObjectEntries => MaxBufferSize / (1 + ReserveSizeForLength + 4);
-
-        public override bool RequiresReplayableArrayItems => true;
 
         public override bool TryBeginNestedObjectValue(ref OtlpTagWriterArrayState state) => true;
 

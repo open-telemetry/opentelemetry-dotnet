@@ -662,7 +662,7 @@ public sealed class OtlpKvListAttributeTests : IDisposable
     [Fact]
     public void KvListInsideArraySnapshotsSingleUseEnumerableAcrossResize()
     {
-        var largeString = new string('a', 1500);
+        var largeString = new string('a', 2500);
         var singleUseKvList = new SingleUseKvList(
             new("large", largeString),
             new("count", 7L));
@@ -747,6 +747,366 @@ public sealed class OtlpKvListAttributeTests : IDisposable
         Assert.Equal(Convert.ToString(nestedArray, CultureInfo.InvariantCulture), secondMapValues[1].Value.StringValue);
     }
 
+    [Fact]
+    public void TopLevelKvListDeduplicatesKeysLastValueWins()
+    {
+        var kvList = new KeyValuePair<string, object?>[]
+        {
+            new("dup", "first"),
+            new("other", 1L),
+            new("dup", "last"),
+        };
+        var kvp = new KeyValuePair<string, object?>("list", kvList);
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal("list", attribute.Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, attribute.Value.ValueCase);
+
+        var values = attribute.Value.KvlistValue.Values;
+        Assert.Equal(2, values.Count);
+        Assert.Equal("dup", values[0].Key);
+        Assert.Equal("last", values[0].Value.StringValue);
+        Assert.Equal("other", values[1].Key);
+        Assert.Equal(1, values[1].Value.IntValue);
+    }
+
+    [Fact]
+    public void TopLevelKvListWithUnboundedEntriesIsTruncated()
+    {
+        var kvp = new KeyValuePair<string, object?>("list", InfiniteDuplicateKvList());
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal("list", attribute.Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.StringValue, attribute.Value.ValueCase);
+        Assert.Equal("TRUNCATED", attribute.Value.StringValue);
+    }
+
+    [Fact]
+    public void NestedKvListWithUnboundedEntriesIsTruncatedWithoutDroppingSibling()
+    {
+        var map = new Dictionary<string, object?>
+        {
+            ["keep"] = "value",
+            ["unbounded"] = InfiniteDuplicateKvList(),
+        };
+        var kvp = new KeyValuePair<string, object?>("list", map);
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal("list", attribute.Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, attribute.Value.ValueCase);
+
+        var values = attribute.Value.KvlistValue.Values;
+        Assert.Equal(2, values.Count);
+        Assert.Equal("keep", values[0].Key);
+        Assert.Equal("value", values[0].Value.StringValue);
+        Assert.Equal("unbounded", values[1].Key);
+        Assert.Equal("TRUNCATED", values[1].Value.StringValue);
+    }
+
+    [Fact]
+    public void KvListInsideArraySingleUseEnumerableSurvivesMainBufferResize()
+    {
+        var largeString = new string('e', 5000);
+        var singleUseKvList = new SingleUseKvList(
+            new("large", largeString),
+            new("count", 7L));
+
+        var tags = new ActivityTagsCollection
+        {
+            new("items", new object[] { singleUseKvList }),
+        };
+
+        using var activitySource = new ActivitySource(nameof(this.KvListInsideArraySingleUseEnumerableSurvivesMainBufferResize));
+        using var activity = activitySource.StartActivity("test", ActivityKind.Server, default(ActivityContext), tags);
+
+        Assert.NotNull(activity);
+
+        var buffer = new byte[4096];
+        int writePosition;
+        while (true)
+        {
+            try
+            {
+                var dirtyLength = 0;
+                writePosition = ProtobufOtlpTraceSerializer.WriteSpan(buffer, 0, new SdkLimitOptions(), activity, ref dirtyLength);
+                break;
+            }
+            catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException)
+            {
+                if (!ProtobufSerializer.IncreaseBufferSize(ref buffer, OtlpSignalType.Traces))
+                {
+                    throw;
+                }
+            }
+        }
+
+        Assert.True(buffer.Length > 4096);
+
+        using var stream = new MemoryStream(buffer, 0, writePosition);
+        var scopeSpans = OtlpTrace.ScopeSpans.Parser.ParseFrom(stream);
+        var span = scopeSpans.Spans.FirstOrDefault();
+
+        Assert.NotNull(span);
+
+        var attribute = span.Attributes.FirstOrDefault(a => a.Key == "items");
+        Assert.NotNull(attribute);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, attribute.Value.ValueCase);
+
+        var mapValue = Assert.Single(attribute.Value.ArrayValue.Values);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, mapValue.ValueCase);
+
+        var values = mapValue.KvlistValue.Values;
+        Assert.Equal(2, values.Count);
+        Assert.Equal("large", values[0].Key);
+        Assert.Equal(largeString, values[0].Value.StringValue);
+        Assert.Equal("count", values[1].Key);
+        Assert.Equal(7, values[1].Value.IntValue);
+    }
+
+    [Fact]
+    public void TopLevelKvListSingleUseEnumerableSurvivesMainBufferResize()
+    {
+        var largeString = new string('f', 5000);
+        var singleUseKvList = new SingleUseKvList(
+            new("large", largeString),
+            new("count", 9L));
+
+        var tags = new ActivityTagsCollection
+        {
+            new("kvList", singleUseKvList),
+        };
+
+        using var activitySource = new ActivitySource(nameof(this.TopLevelKvListSingleUseEnumerableSurvivesMainBufferResize));
+        using var activity = activitySource.StartActivity("test", ActivityKind.Server, default(ActivityContext), tags);
+
+        Assert.NotNull(activity);
+
+        var buffer = new byte[4096];
+        int writePosition;
+        while (true)
+        {
+            try
+            {
+                var dirtyLength = 0;
+                writePosition = ProtobufOtlpTraceSerializer.WriteSpan(buffer, 0, new SdkLimitOptions(), activity, ref dirtyLength);
+                break;
+            }
+            catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException)
+            {
+                if (!ProtobufSerializer.IncreaseBufferSize(ref buffer, OtlpSignalType.Traces))
+                {
+                    throw;
+                }
+            }
+        }
+
+        Assert.True(buffer.Length > 4096);
+
+        using var stream = new MemoryStream(buffer, 0, writePosition);
+        var scopeSpans = OtlpTrace.ScopeSpans.Parser.ParseFrom(stream);
+        var span = scopeSpans.Spans.FirstOrDefault();
+
+        Assert.NotNull(span);
+
+        var attribute = span.Attributes.FirstOrDefault(a => a.Key == "kvList");
+        Assert.NotNull(attribute);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, attribute.Value.ValueCase);
+
+        var values = attribute.Value.KvlistValue.Values;
+        Assert.Equal(2, values.Count);
+        Assert.Equal("large", values[0].Key);
+        Assert.Equal(largeString, values[0].Value.StringValue);
+        Assert.Equal("count", values[1].Key);
+        Assert.Equal(9, values[1].Value.IntValue);
+    }
+
+    [Fact]
+    public void KvListInsideArrayRepeatedSingleUseReferenceIsSerializedForEachElement()
+    {
+        var singleUseKvList = new SingleUseKvList(
+            new("id", 42L),
+            new("name", "test"));
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { singleUseKvList, singleUseKvList });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, attribute.Value.ValueCase);
+
+        var maps = attribute.Value.ArrayValue.Values;
+        Assert.Equal(2, maps.Count);
+        foreach (var map in maps)
+        {
+            Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, map.ValueCase);
+            var values = map.KvlistValue.Values;
+            Assert.Equal(2, values.Count);
+            Assert.Equal("id", values[0].Key);
+            Assert.Equal(42, values[0].Value.IntValue);
+            Assert.Equal("name", values[1].Key);
+            Assert.Equal("test", values[1].Value.StringValue);
+        }
+    }
+
+#pragma warning disable CA1814 // Prefer jagged arrays over multidimensional
+    [Fact]
+    public void MultidimensionalArrayAttributeFallsBackToTruncated()
+    {
+        var matrix = new int[,]
+        {
+            { 1, 2 },
+            { 3, 4 },
+        };
+        var kvp = new KeyValuePair<string, object?>("matrix", matrix);
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal("matrix", attribute.Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.StringValue, attribute.Value.ValueCase);
+        Assert.Equal("TRUNCATED", attribute.Value.StringValue);
+    }
+
+    [Fact]
+    public void KvListInsideArraySupportsMultidimensionalArrayField()
+    {
+        var map = new Dictionary<string, object?>
+        {
+            ["matrix"] = new int[,]
+            {
+                { 1, 2 },
+                { 3, 4 },
+            },
+            ["name"] = "kept",
+        };
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { map });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, attribute.Value.ValueCase);
+
+        var mapValue = Assert.Single(attribute.Value.ArrayValue.Values);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, mapValue.ValueCase);
+
+        var values = mapValue.KvlistValue.Values;
+        Assert.Equal(2, values.Count);
+        Assert.Equal("matrix", values[0].Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, values[0].Value.ValueCase);
+        Assert.Equal([1, 2, 3, 4], values[0].Value.ArrayValue.Values.Select(v => v.IntValue));
+        Assert.Equal("name", values[1].Key);
+        Assert.Equal("kept", values[1].Value.StringValue);
+    }
+#pragma warning restore CA1814 // Prefer jagged arrays over multidimensional
+
+    [Fact]
+    public void KvListInsideArrayLargeSelfReferentialMapIsTruncated()
+    {
+        var map = new Dictionary<string, object?>();
+        for (var i = 0; i < 1000; i++)
+        {
+            map[$"key{i}"] = map;
+        }
+
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { map });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal("items", attribute.Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.StringValue, attribute.Value.ValueCase);
+        Assert.Equal("TRUNCATED", attribute.Value.StringValue);
+    }
+
+    [Fact]
+    public void ArrayMapElementAtMaxDepthFallsBackToStringWithoutEnumeration()
+    {
+        var unenumerated = new ThrowIfEnumeratedKvList();
+        var level3 = new Dictionary<string, object?>
+        {
+            ["items"] = new object[] { unenumerated },
+        };
+        var level2 = new Dictionary<string, object?>
+        {
+            ["level3"] = level3,
+        };
+        var level1 = new Dictionary<string, object?>
+        {
+            ["level2"] = level2,
+        };
+        var kvp = new KeyValuePair<string, object?>("root", level1);
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, attribute.Value.ValueCase);
+
+        var level2Values = Assert.Single(attribute.Value.KvlistValue.Values).Value.KvlistValue.Values;
+        var level3Values = Assert.Single(level2Values).Value.KvlistValue.Values;
+        var itemsAttribute = Assert.Single(level3Values);
+        Assert.Equal("items", itemsAttribute.Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, itemsAttribute.Value.ValueCase);
+
+        var element = Assert.Single(itemsAttribute.Value.ArrayValue.Values);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.StringValue, element.ValueCase);
+        Assert.Equal("fallback", element.StringValue);
+        Assert.Equal(0, unenumerated.EnumerationCount);
+    }
+
+    [Fact]
+    public void KvListInsideArrayNestedEnumerationFailureDropsOnlyEntry()
+    {
+        var map = new Dictionary<string, object?>
+        {
+            ["before"] = "kept",
+            ["faulty"] = FaultyKvList(),
+            ["after"] = 42L,
+        };
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { map });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, attribute.Value.ValueCase);
+
+        var mapValue = Assert.Single(attribute.Value.ArrayValue.Values);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, mapValue.ValueCase);
+
+        var values = mapValue.KvlistValue.Values;
+        Assert.Equal(2, values.Count);
+        Assert.Equal("before", values[0].Key);
+        Assert.Equal("kept", values[0].Value.StringValue);
+        Assert.Equal("after", values[1].Key);
+        Assert.Equal(42, values[1].Value.IntValue);
+    }
+
+    [Fact]
+    public void KvListInsideArrayEnumerationFailureKeepsOtherElements()
+    {
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { "before", FaultyKvList(), "after" });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, attribute.Value.ValueCase);
+
+        var values = attribute.Value.ArrayValue.Values;
+        Assert.Equal(3, values.Count);
+        Assert.Equal("before", values[0].StringValue);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.StringValue, values[1].ValueCase);
+        Assert.Equal("after", values[2].StringValue);
+    }
+
+    [Fact]
+    public void KvListInsideArrayArrayFieldToStringFailureDropsOnlyEntry()
+    {
+        var map = new Dictionary<string, object?>
+        {
+            ["before"] = "kept",
+            ["bad"] = new object[] { new ThrowingToString() },
+            ["after"] = 7L,
+        };
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { map });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, attribute.Value.ValueCase);
+
+        var mapValue = Assert.Single(attribute.Value.ArrayValue.Values);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, mapValue.ValueCase);
+
+        var values = mapValue.KvlistValue.Values;
+        Assert.Equal(2, values.Count);
+        Assert.Equal("before", values[0].Key);
+        Assert.Equal("kept", values[0].Value.StringValue);
+        Assert.Equal("after", values[1].Key);
+        Assert.Equal(7, values[1].Value.IntValue);
+    }
+
     public void Dispose()
         => this.activityListener.Dispose();
 
@@ -797,6 +1157,26 @@ public sealed class OtlpKvListAttributeTests : IDisposable
 
         attribute = null;
         return false;
+    }
+
+    private sealed class ThrowIfEnumeratedKvList : IEnumerable<KeyValuePair<string, object?>>
+    {
+        public int EnumerationCount { get; private set; }
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            this.EnumerationCount++;
+            throw new InvalidOperationException("The map should not be enumerated.");
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
+
+        public override string ToString() => "fallback";
+    }
+
+    private sealed class ThrowingToString
+    {
+        public override string ToString() => throw new InvalidOperationException("ToString failure");
     }
 
     private sealed class SingleUseKvList(params KeyValuePair<string, object?>[] items) : IEnumerable<KeyValuePair<string, object?>>

@@ -4,6 +4,7 @@
 using System.Collections;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace OpenTelemetry.Internal;
 
@@ -12,6 +13,9 @@ internal abstract class TagWriter<TTagState, TArrayState>
     where TArrayState : notnull
 {
     internal const int MaxRecursionDepth = 3; // TODO https://github.com/open-telemetry/semantic-conventions/issues/3648
+
+    private static readonly ConditionalWeakTable<object, DeduplicatedKeysSnapshot> DeduplicatedKeysCache = new();
+    private static readonly object DeduplicatedKeysCacheLock = new();
 
     [ThreadStatic]
     private static int recursionDepth;
@@ -177,6 +181,13 @@ internal abstract class TagWriter<TTagState, TArrayState>
         IEnumerable<KeyValuePair<string, object?>> kvList,
         long maxEntries,
         out IEnumerable<KeyValuePair<string, object?>> result)
+        => TryDeduplicateKeys(kvList, kvList, maxEntries, out result);
+
+    protected static bool TryDeduplicateKeys(
+        IEnumerable<KeyValuePair<string, object?>> kvList,
+        object source,
+        long maxEntries,
+        out IEnumerable<KeyValuePair<string, object?>> result)
     {
         // See https://github.com/open-telemetry/opentelemetry-specification/blob/v1.62.0/specification/common/README.md#mapstring-anyvalue;
         // exported maps must only contain unique keys. Keys are compared case-sensitively and, as when setting an attribute that already
@@ -192,37 +203,46 @@ internal abstract class TagWriter<TTagState, TArrayState>
             return dictionary.Count <= maxEntries;
         }
 
-        result = kvList;
-
         if (kvList is ICollection<KeyValuePair<string, object?>> { Count: var count } && count > maxEntries)
         {
+            result = kvList;
             return false;
         }
 
-        var items = new List<KeyValuePair<string, object?>>();
-        var indexes = new Dictionary<string, int>(StringComparer.Ordinal);
-        long enumerated = 0;
-
-        foreach (var kvp in kvList)
+        // Collections can be enumerated again after a retry, so avoid caching a snapshot of them.
+        if (kvList is ICollection<KeyValuePair<string, object?>> ||
+            source.GetType().IsValueType ||
+            source is ICollection)
         {
-            if (++enumerated > maxEntries)
+            if (TryDeduplicateEntries(kvList, maxEntries, out var deduplicated))
             {
-                return false;
+                result = deduplicated;
+                return true;
             }
 
-            if (indexes.TryGetValue(kvp.Key, out var index))
-            {
-                items[index] = kvp;
-            }
-            else
-            {
-                indexes[kvp.Key] = items.Count;
-                items.Add(kvp);
-            }
+            result = kvList;
+            return false;
         }
 
-        result = items;
-        return true;
+        lock (DeduplicatedKeysCacheLock)
+        {
+            if (!DeduplicatedKeysCache.TryGetValue(source, out var snapshot))
+            {
+                snapshot = TryDeduplicateEntries(kvList, maxEntries, out var deduplicated)
+                    ? new DeduplicatedKeysSnapshot(deduplicated)
+                    : DeduplicatedKeysSnapshot.TooMany;
+                DeduplicatedKeysCache.Add(source, snapshot);
+            }
+
+            if (snapshot.Entries != null && snapshot.Entries.Count <= maxEntries)
+            {
+                result = snapshot.Entries;
+                return true;
+            }
+
+            result = kvList;
+            return false;
+        }
     }
 
     /// <summary>
@@ -269,7 +289,7 @@ internal abstract class TagWriter<TTagState, TArrayState>
         => this.TryWriteToStringTag(ref state, key, value, tagValueMaxLength);
 #endif
 
-    protected abstract void WriteKvListTag(ref TTagState state, string key, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength);
+    protected abstract void WriteKvListTag(ref TTagState state, string key, object source, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength);
 
     protected virtual void WriteNestedObjectEntries(
         ref TArrayState arrayState,
@@ -296,9 +316,9 @@ internal abstract class TagWriter<TTagState, TArrayState>
         var previousDepth = recursionDepth++;
         try
         {
-            for (var i = 0; i < array.Length; ++i)
+            foreach (var element in array)
             {
-                this.WriteArrayItem(ref arrayState, array.GetValue(i), tagValueMaxLength);
+                this.WriteArrayItem(ref arrayState, element, tagValueMaxLength);
             }
         }
         finally
@@ -349,7 +369,35 @@ internal abstract class TagWriter<TTagState, TArrayState>
         return true;
     }
 
-    private static bool IsReplayablePrimitiveArray(Array array) => array is char[] or string?[] or bool[] or byte[] or short[] or int[] or long[] or float[] or double[];
+    private static bool TryDeduplicateEntries(
+        IEnumerable<KeyValuePair<string, object?>> kvList,
+        long maxEntries,
+        out List<KeyValuePair<string, object?>> items)
+    {
+        items = [];
+        var indexes = new Dictionary<string, int>(StringComparer.Ordinal);
+        long enumerated = 0;
+
+        foreach (var kvp in kvList)
+        {
+            if (++enumerated > maxEntries)
+            {
+                return false;
+            }
+
+            if (indexes.TryGetValue(kvp.Key, out var index))
+            {
+                items[index] = kvp;
+            }
+            else
+            {
+                indexes[kvp.Key] = items.Count;
+                items.Add(kvp);
+            }
+        }
+
+        return true;
+    }
 
     private static IEnumerable<KeyValuePair<string, object?>> AdaptStringKvList(IEnumerable<KeyValuePair<string, string?>> source)
     {
@@ -411,7 +459,7 @@ internal abstract class TagWriter<TTagState, TArrayState>
 
         try
         {
-            this.WriteKvListTag(ref state, key, kvList, tagValueMaxLength);
+            this.WriteKvListTag(ref state, key, value, kvList, tagValueMaxLength);
         }
         catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException or OutOfMemoryException)
         {
@@ -464,13 +512,6 @@ internal abstract class TagWriter<TTagState, TArrayState>
         // retry at least doubles the buffer, which is itself capped by the ArrayTagWriter's own  maximum size.
         const int MaxArrayTagBufferGrowthAttempts = 32;
 
-        var normalizedArray = array;
-        var hasTooManyNestedObjectEntries = false;
-        if (this.arrayWriter.RequiresReplayableArrayItems && !IsReplayablePrimitiveArray(array))
-        {
-            normalizedArray = this.NormalizeReplayableArray(array, ref hasTooManyNestedObjectEntries);
-        }
-
         var arrayState = this.arrayWriter.BeginWriteArray();
 
         try
@@ -484,13 +525,8 @@ internal abstract class TagWriter<TTagState, TArrayState>
             {
                 try
                 {
-                    if (hasTooManyNestedObjectEntries)
-                    {
-                        throw new ArgumentException("A nested map has too many entries to be written.");
-                    }
-
                     // This switch ensures the values of the resultant array-valued tag are of the same type.
-                    switch (normalizedArray)
+                    switch (array)
                     {
                         case char[] charArray: this.WriteStructToArray(ref arrayState, charArray); break;
                         case string?[] stringArray: this.WriteStringsToArray(ref arrayState, stringArray, tagValueMaxLength); break;
@@ -498,15 +534,15 @@ internal abstract class TagWriter<TTagState, TArrayState>
                         case byte[] byteArray: this.WriteToArrayCovariant(ref arrayState, byteArray); break;
                         case short[] shortArray: this.WriteToArrayCovariant(ref arrayState, shortArray); break;
 #if NETFRAMEWORK
-                        case int[]: this.WriteArrayTagIntNetFramework(ref arrayState, normalizedArray, tagValueMaxLength); break;
-                        case long[]: this.WriteArrayTagLongNetFramework(ref arrayState, normalizedArray, tagValueMaxLength); break;
+                        case int[]: this.WriteArrayTagIntNetFramework(ref arrayState, array, tagValueMaxLength); break;
+                        case long[]: this.WriteArrayTagLongNetFramework(ref arrayState, array, tagValueMaxLength); break;
 #else
                         case int[] intArray: this.WriteToArrayCovariant(ref arrayState, intArray); break;
                         case long[] longArray: this.WriteToArrayCovariant(ref arrayState, longArray); break;
 #endif
                         case float[] floatArray: this.WriteStructToArray(ref arrayState, floatArray); break;
                         case double[] doubleArray: this.WriteStructToArray(ref arrayState, doubleArray); break;
-                        default: this.WriteToArrayTypeChecked(ref arrayState, normalizedArray, tagValueMaxLength); break;
+                        default: this.WriteToArrayTypeChecked(ref arrayState, array, tagValueMaxLength); break;
                     }
 
                     this.arrayWriter.EndWriteArray(ref arrayState);
@@ -516,7 +552,7 @@ internal abstract class TagWriter<TTagState, TArrayState>
                 catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException)
                 {
                     // If the array writer cannot be resized, TryResize should log a message to the event source, return false.
-                    if (!hasTooManyNestedObjectEntries && this.arrayWriter.TryResize(ref arrayState))
+                    if (this.arrayWriter.TryResize(ref arrayState))
                     {
                         continue;
                     }
@@ -553,88 +589,6 @@ internal abstract class TagWriter<TTagState, TArrayState>
         {
             throw new InvalidOperationException("The array-valued tag could not be written within the maximum number of buffer-growth attempts.");
         }
-    }
-
-    private Array NormalizeReplayableArray(Array array, ref bool hasTooManyNestedObjectEntries)
-        => this.NormalizeReplayableArray(array, 0, ref hasTooManyNestedObjectEntries);
-
-    private Array NormalizeReplayableArray(Array array, int elementDepth, ref bool hasTooManyNestedObjectEntries)
-    {
-        if (elementDepth >= MaxRecursionDepth)
-        {
-            return array;
-        }
-
-        var normalized = new object?[array.Length];
-        for (var i = 0; i < array.Length; ++i)
-        {
-            normalized[i] = this.NormalizeReplayableArrayElement(array.GetValue(i), elementDepth, ref hasTooManyNestedObjectEntries);
-        }
-
-        return normalized;
-    }
-
-    private object? NormalizeReplayableArrayElement(object? value, int elementDepth, ref bool hasTooManyNestedObjectEntries)
-    {
-        switch (value)
-        {
-            case IEnumerable<KeyValuePair<string, object?>> kvList:
-                return this.NormalizeReplayableMap(kvList, elementDepth, ref hasTooManyNestedObjectEntries);
-            case IEnumerable<KeyValuePair<string, string?>> stringKvList:
-                return this.NormalizeReplayableMap(AdaptStringKvList(stringKvList), elementDepth, ref hasTooManyNestedObjectEntries);
-            case IDictionary dictionary:
-                return this.NormalizeReplayableMap(AdaptDictionary(dictionary), elementDepth, ref hasTooManyNestedObjectEntries);
-            default:
-                return value;
-        }
-    }
-
-    private object? NormalizeReplayableMapValue(object? value, int mapDepth, ref bool hasTooManyNestedObjectEntries)
-    {
-        var entryDepth = mapDepth + 1;
-        switch (value)
-        {
-            case IEnumerable<KeyValuePair<string, object?>> kvList when entryDepth < MaxRecursionDepth:
-                return this.NormalizeReplayableMap(kvList, entryDepth, ref hasTooManyNestedObjectEntries);
-            case IEnumerable<KeyValuePair<string, string?>> stringKvList when entryDepth < MaxRecursionDepth:
-                return this.NormalizeReplayableMap(AdaptStringKvList(stringKvList), entryDepth, ref hasTooManyNestedObjectEntries);
-            case IDictionary dictionary when entryDepth < MaxRecursionDepth:
-                return this.NormalizeReplayableMap(AdaptDictionary(dictionary), entryDepth, ref hasTooManyNestedObjectEntries);
-            case Array array when array.GetType() != typeof(byte[]) && entryDepth < MaxRecursionDepth:
-                return this.NormalizeReplayableArray(array, entryDepth + 1, ref hasTooManyNestedObjectEntries);
-            default:
-                return value;
-        }
-    }
-
-    private List<KeyValuePair<string, object?>> NormalizeReplayableMap(
-        IEnumerable<KeyValuePair<string, object?>> kvList,
-        int mapDepth,
-        ref bool hasTooManyNestedObjectEntries)
-    {
-        if (hasTooManyNestedObjectEntries)
-        {
-            return [];
-        }
-
-        if (!TryDeduplicateKeys(kvList, this.arrayWriter.MaxNestedObjectEntries, out var entries))
-        {
-            hasTooManyNestedObjectEntries = true;
-            return [];
-        }
-
-        var normalized = new List<KeyValuePair<string, object?>>();
-        foreach (var kvp in entries)
-        {
-            if (hasTooManyNestedObjectEntries)
-            {
-                return [];
-            }
-
-            normalized.Add(new(kvp.Key, this.NormalizeReplayableMapValue(kvp.Value, mapDepth, ref hasTooManyNestedObjectEntries)));
-        }
-
-        return normalized;
     }
 
 #if NETFRAMEWORK
@@ -737,13 +691,13 @@ internal abstract class TagWriter<TTagState, TArrayState>
             case byte[] byteArray when byteArray.GetType() == typeof(byte[]) && this.arrayWriter.TryWriteByteArrayValue(ref arrayState, byteArray):
                 break;
 
-            case IEnumerable<KeyValuePair<string, object?>> nestedKvList when this.TryWriteNestedObjectValue(ref arrayState, nestedKvList, tagValueMaxLength):
+            case IEnumerable<KeyValuePair<string, object?>> nestedKvList when this.TryWriteNestedObjectValue(ref arrayState, nestedKvList, nestedKvList, tagValueMaxLength):
                 break;
 
-            case IEnumerable<KeyValuePair<string, string?>> nestedStringKvList when this.TryWriteNestedObjectValue(ref arrayState, AdaptStringKvList(nestedStringKvList), tagValueMaxLength):
+            case IEnumerable<KeyValuePair<string, string?>> nestedStringKvList when this.TryWriteNestedObjectValue(ref arrayState, nestedStringKvList, AdaptStringKvList(nestedStringKvList), tagValueMaxLength):
                 break;
 
-            case IDictionary nestedDictionary when this.TryWriteNestedObjectValue(ref arrayState, AdaptDictionary(nestedDictionary), tagValueMaxLength):
+            case IDictionary nestedDictionary when this.TryWriteNestedObjectValue(ref arrayState, nestedDictionary, AdaptDictionary(nestedDictionary), tagValueMaxLength):
                 break;
 
             case Array nestedArray when this.TryWriteNestedArrayValue(ref arrayState, nestedArray, tagValueMaxLength):
@@ -797,17 +751,30 @@ internal abstract class TagWriter<TTagState, TArrayState>
         return true;
     }
 
-    private bool TryWriteNestedObjectValue(ref TArrayState arrayState, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength)
+    private bool TryWriteNestedObjectValue(ref TArrayState arrayState, object source, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength)
     {
-        if (recursionDepth >= MaxRecursionDepth || !this.arrayWriter.TryBeginNestedObjectValue(ref arrayState))
+        if (recursionDepth >= MaxRecursionDepth)
         {
             return false;
         }
 
-        if (!TryDeduplicateKeys(kvList, this.arrayWriter.MaxNestedObjectEntries, out var entries))
+        IEnumerable<KeyValuePair<string, object?>> entries;
+        try
         {
-            // Signals "the buffer is too small" in the same way as the array writer does.
-            throw new ArgumentException("The map has too many entries to be written.");
+            if (!TryDeduplicateKeys(kvList, source, this.arrayWriter.MaxNestedObjectEntries, out entries))
+            {
+                // Signals "the buffer is too small" in the same way as the array writer does.
+                throw new ArgumentException("The map has too many entries to be written.");
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not IndexOutOfRangeException and not ArgumentException)
+        {
+            return false;
+        }
+
+        if (!this.arrayWriter.TryBeginNestedObjectValue(ref arrayState))
+        {
+            return false;
         }
 
         // A nested tag write can reset the depth when its buffer fills. Restore the
@@ -1012,5 +979,12 @@ internal abstract class TagWriter<TTagState, TArrayState>
         {
             this.arrayWriter.WriteStringValue(ref state, value);
         }
+    }
+
+    private sealed class DeduplicatedKeysSnapshot(List<KeyValuePair<string, object?>>? entries)
+    {
+        public static readonly DeduplicatedKeysSnapshot TooMany = new(null);
+
+        public List<KeyValuePair<string, object?>>? Entries { get; } = entries;
     }
 }

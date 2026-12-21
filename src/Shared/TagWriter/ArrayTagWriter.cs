@@ -8,8 +8,6 @@ internal abstract class ArrayTagWriter<TArrayState>
 {
     public virtual long MaxNestedObjectEntries => long.MaxValue;
 
-    public virtual bool RequiresReplayableArrayItems => false;
-
     public abstract TArrayState BeginWriteArray();
 
     public abstract void WriteNullValue(ref TArrayState state);
