@@ -20,7 +20,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Configuration" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
-    <PackageReference Include="YamlDotNet" VersionOverride="[18.1.1,)" />
+    <PackageReference Include="YamlDotNet" VersionOverride="[18.1.2,)" />
   </ItemGroup>
 
   <ItemGroup>
