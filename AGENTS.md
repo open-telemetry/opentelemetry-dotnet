@@ -144,7 +144,7 @@ services.AddOpenTelemetry()
 ### Target frameworks
 
 - Production libraries use `$(TargetFrameworksForLibraries)` - All supported versions
-  of .NET plus `netstandard2.0` and `net462`.
+  of .NET plus `netstandard2.0` and `net47`.
 - Tests use `$(TargetFrameworksForTests)` = All supported versions
   of .NET plus `net472` on Windows.
 - Set these via the shared MSBuild properties rather than hardcoding in `.csproj`.
@@ -167,7 +167,7 @@ Every production project has a `.publicApi/` folder.
 1. Use the IDE IntelliSense "Fix" to update `PublicAPI.Unshipped.txt`
    (do **not** edit manually).
 2. If APIs differ per framework, place the shared portion in root files and
-   overrides in per-framework subdirectories (e.g., `.publicApi/net462/`).
+   overrides in per-framework subdirectories (e.g., `.publicApi/net47/`).
 3. **Never modify `PublicAPI.Shipped.txt`** - only maintainers do this during releases.
 4. For experimental APIs use `.publicApi/Stable/` and `.publicApi/Experimental/`
    subdirectories.
