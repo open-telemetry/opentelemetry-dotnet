@@ -30,7 +30,17 @@ internal static class GrpcProtocolHelpers
     internal const string StatusTrailer = "grpc-status";
     internal const string MessageTrailer = "grpc-message";
 
-    public static Status GetResponseStatus(HttpResponseMessage httpResponse, HttpHeaders trailingHeaders)
+    public static Status GetResponseStatus(HttpResponseMessage httpResponse, HttpHeaders trailingHeaders, out HttpHeaders? statusHeaders)
+    {
+        _ = TryGetResponseStatus(httpResponse, trailingHeaders, out var status, out statusHeaders);
+        return status;
+    }
+
+    public static bool TryGetResponseStatus(
+        HttpResponseMessage httpResponse,
+        HttpHeaders trailingHeaders,
+        out Status status,
+        out HttpHeaders? statusHeaders)
     {
         try
         {
@@ -40,29 +50,33 @@ internal static class GrpcProtocolHelpers
             var hasTrailingHeaders = trailingHeaders.Any();
 #endif
 
-            return hasTrailingHeaders
-                ? GetStatusCore(trailingHeaders)
-                : GetStatusCore(httpResponse.Headers);
+            statusHeaders = hasTrailingHeaders ? trailingHeaders : httpResponse.Headers;
+            return TryGetStatusCore(statusHeaders, out status);
         }
         catch (Exception ex)
         {
             // Handle error from parsing badly formed status
-            return new Status(StatusCode.Internal, ex.Message, ex);
+            statusHeaders = null;
+            status = new Status(StatusCode.Internal, ex.Message, ex);
+            return true;
         }
     }
 
-    public static Status GetStatusCore(HttpHeaders headers)
+    public static Status GetStatusCore(HttpHeaders headers) =>
+        TryGetStatusCore(headers, out var status) ? status : Status.NoReply;
+
+    public static bool TryGetStatusCore(HttpHeaders headers, out Status status)
     {
         var grpcStatus = GetHeaderValue(headers, StatusTrailer);
 
         // grpc-status is a required trailer
         if (grpcStatus == null)
         {
-            return Status.NoReply;
+            status = Status.NoReply;
+            return false;
         }
 
-        int statusValue;
-        if (!int.TryParse(grpcStatus, NumberStyles.None, CultureInfo.InvariantCulture, out statusValue))
+        if (!int.TryParse(grpcStatus, NumberStyles.None, CultureInfo.InvariantCulture, out var statusValue))
         {
             throw new InvalidOperationException("Unexpected grpc-status value: " + grpcStatus);
         }
@@ -79,10 +93,11 @@ internal static class GrpcProtocolHelpers
             grpcMessage = Uri.UnescapeDataString(grpcMessage);
         }
 
-        return new Status((StatusCode)statusValue, grpcMessage ?? string.Empty);
+        status = new Status((StatusCode)statusValue, grpcMessage ?? string.Empty);
+        return true;
     }
 
-    public static string? GetHeaderValue(HttpHeaders? headers, string name, bool first = false)
+    public static string? GetHeaderValue(HttpHeaders? headers, string name, bool throwOnMultipleValues = true)
     {
         if (headers == null)
         {
@@ -107,14 +122,7 @@ internal static class GrpcProtocolHelpers
             {
                 return result;
             }
-
-            if (first)
-            {
-                return result;
-            }
         }
-
-        throw new InvalidOperationException($"Multiple {name} headers.");
 #else
         if (!headers.TryGetValues(name, out var values))
         {
@@ -130,14 +138,14 @@ internal static class GrpcProtocolHelpers
                 return null;
             case 1:
                 return valuesArray[0];
-            default:
-                if (first)
-                {
-                    return valuesArray[0];
-                }
-
-                throw new InvalidOperationException($"Multiple {name} headers.");
         }
 #endif
+
+        if (throwOnMultipleValues)
+        {
+            throw new InvalidOperationException($"Multiple {name} headers.");
+        }
+
+        return null;
     }
 }

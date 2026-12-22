@@ -103,9 +103,8 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
             }
 
             var trailingHeaders = httpResponse.TrailingHeaders();
-            var status = GrpcProtocolHelpers.GetResponseStatus(httpResponse, trailingHeaders);
-
-            if (string.Equals(status.Detail, Status.NoReplyDetailMessage, StringComparison.Ordinal))
+            var hasGrpcStatus = GrpcProtocolHelpers.TryGetResponseStatus(httpResponse, trailingHeaders, out var status, out var statusHeaders);
+            if (!hasGrpcStatus)
             {
 #if NET
                 using var responseStream = httpResponse.Content.ReadAsStream(cancellationToken);
@@ -116,11 +115,6 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
 
                 if (firstByte == -1)
                 {
-                    if (status.StatusCode == StatusCode.OK)
-                    {
-                        status = new Status(StatusCode.Internal, "Failed to deserialize response message.");
-                    }
-
                     OpenTelemetryProtocolExporterEventSource.Log.ResponseDeserializationFailed(this.Endpoint);
 
                     return new ExportClientGrpcResponse(
@@ -137,7 +131,7 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
                 // headers which can only be reliably accessed after reading
                 // the response body.
                 trailingHeaders = httpResponse.TrailingHeaders();
-                status = GrpcProtocolHelpers.GetResponseStatus(httpResponse, trailingHeaders);
+                hasGrpcStatus = GrpcProtocolHelpers.TryGetResponseStatus(httpResponse, trailingHeaders, out status, out statusHeaders);
             }
 
             if (status.StatusCode == StatusCode.OK)
@@ -149,10 +143,18 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
             string? grpcStatusDetailsHeader = null;
             if (status.StatusCode is StatusCode.ResourceExhausted or StatusCode.Unavailable)
             {
-                grpcStatusDetailsHeader = GrpcProtocolHelpers.GetHeaderValue(trailingHeaders, GrpcStatusDetailsHeader);
+                // Trailers-only responses carry the status and its details in the response headers.
+                // Ignore ambiguous optional details while keeping the parsed gRPC status.
+                grpcStatusDetailsHeader = GrpcProtocolHelpers.GetHeaderValue(
+                    statusHeaders,
+                    GrpcStatusDetailsHeader,
+                    throwOnMultipleValues: false);
             }
 
-            OpenTelemetryProtocolExporterEventSource.Log.ExportFailure(this.Endpoint, "Export failed due to unexpected status code.", status);
+            OpenTelemetryProtocolExporterEventSource.Log.ExportFailure(
+                this.Endpoint,
+                hasGrpcStatus ? "Export failed due to unexpected status code." : Status.NoReplyDetailMessage,
+                status);
 
             return new ExportClientGrpcResponse(
                 success: false,

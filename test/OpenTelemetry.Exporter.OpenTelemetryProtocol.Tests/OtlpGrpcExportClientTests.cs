@@ -6,10 +6,13 @@ using System.Net.Http;
 #endif
 using System.Buffers.Binary;
 using System.Diagnostics.Tracing;
+using System.Globalization;
 using System.IO.Compression;
+using Google.Protobuf.WellKnownTypes;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient.Grpc;
+using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.ExportClient.Tests;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Transmission;
 using OpenTelemetry.Tests;
 
@@ -19,6 +22,126 @@ namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Tests.Implementation.Expo
 public class OtlpGrpcExportClientTests
 {
     private const int GrpcHeaderSize = 5;
+
+    [Theory]
+    [InlineData((int)StatusCode.ResourceExhausted, false, false)]
+    [InlineData((int)StatusCode.ResourceExhausted, true, false)]
+    [InlineData((int)StatusCode.Unavailable, false, true)]
+    [InlineData((int)StatusCode.Unavailable, true, true)]
+    public void SendExportRequest_DuplicateRetryMetadata_PreservesStatus(int grpcStatus, bool trailersOnly, bool expectedRetry)
+    {
+        var statusCode = (StatusCode)grpcStatus;
+        var retryInfo = GrpcRetryTestCase.GetThrottleDelayString(new Duration { Seconds = 2 }, statusCode);
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.OK,
+            [],
+            response =>
+            {
+                response.Content.Headers.ContentType = new("application/grpc");
+#if NETFRAMEWORK
+                if (!trailersOnly)
+                {
+                    response.EnsureTrailingHeaders();
+                }
+#endif
+                var headers = trailersOnly ? response.Headers : response.TrailingHeaders();
+                headers.Add(GrpcProtocolHelpers.StatusTrailer, grpcStatus.ToString(CultureInfo.InvariantCulture));
+                headers.Add(OtlpGrpcExportClient.GrpcStatusDetailsHeader, [retryInfo, retryInfo]);
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions { Endpoint = new Uri("http://localhost:4317") },
+            httpClient,
+            string.Empty);
+
+        var result = exportClient.SendExportRequest(
+            new byte[GrpcHeaderSize],
+            GrpcHeaderSize,
+            DateTime.UtcNow.AddMinutes(1),
+            TestContext.Current.CancellationToken);
+
+        var response = Assert.IsType<ExportClientGrpcResponse>(result);
+        Assert.False(response.Success);
+        Assert.Null(response.Exception);
+        Assert.Equal(statusCode, response.Status?.StatusCode);
+        Assert.Null(response.GrpcStatusDetailsHeader);
+        Assert.Equal(expectedRetry, RetryHelper.ShouldRetryRequest(response));
+        Assert.Equal(
+            expectedRetry,
+            RetryHelper.ShouldRetryRequest(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult));
+        Assert.False(retryResult.Throttled);
+    }
+
+    [Theory]
+    [InlineData("resource exhausted")]
+    [InlineData(Status.NoReplyDetailMessage)]
+    public void SendExportRequest_TrailersOnlyResourceExhaustedWithRetryInfo_PreservesRetryEligibilityForAnyGrpcMessage(string grpcMessage)
+    {
+        var retryInfo = GrpcRetryTestCase.GetThrottleDelayString(new Duration { Seconds = 2 }, StatusCode.ResourceExhausted);
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.OK,
+            [],
+            response =>
+            {
+                response.Content.Headers.ContentType = new("application/grpc");
+                response.Headers.Add(GrpcProtocolHelpers.StatusTrailer, ((int)StatusCode.ResourceExhausted).ToString(CultureInfo.InvariantCulture));
+                response.Headers.Add(GrpcProtocolHelpers.MessageTrailer, Uri.EscapeDataString(grpcMessage));
+                response.Headers.Add(OtlpGrpcExportClient.GrpcStatusDetailsHeader, retryInfo);
+            });
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions { Endpoint = new Uri("http://localhost:4317") },
+            httpClient,
+            string.Empty);
+
+        var result = exportClient.SendExportRequest(
+            new byte[GrpcHeaderSize],
+            GrpcHeaderSize,
+            DateTime.UtcNow.AddMinutes(1),
+            TestContext.Current.CancellationToken);
+
+        var response = Assert.IsType<ExportClientGrpcResponse>(result);
+        Assert.False(response.Success);
+        Assert.Null(response.Exception);
+        Assert.Equal(StatusCode.ResourceExhausted, response.Status?.StatusCode);
+        Assert.Equal(grpcMessage, response.Status?.Detail);
+        Assert.Equal(retryInfo, response.GrpcStatusDetailsHeader);
+        Assert.True(RetryHelper.ShouldRetryRequest(response));
+        Assert.True(RetryHelper.ShouldRetryRequest(response, OtlpRetry.InitialBackoffMilliseconds, out var retryResult));
+        Assert.True(retryResult.Throttled);
+        Assert.Equal(TimeSpan.FromSeconds(2), retryResult.RetryDelay);
+    }
+
+    [Fact]
+    public void SendExportRequest_EmptyResponseWithoutGrpcStatus_ReturnsNonRetryableInternalStatus()
+    {
+        const int ResponseDeserializationFailedEventId = 20;
+
+        using var listener = new TestEventListener(OpenTelemetryProtocolExporterEventSource.Log, EventLevel.Error);
+        using var testHandler = new StatusCodeHttpMessageHandler(
+            System.Net.HttpStatusCode.OK,
+            [],
+            response => response.Content.Headers.ContentType = new("application/grpc"));
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+        var exportClient = new OtlpGrpcExportClient(
+            new OtlpExporterOptions { Endpoint = new Uri("http://localhost:4317") },
+            httpClient,
+            string.Empty);
+
+        var result = exportClient.SendExportRequest(
+            new byte[GrpcHeaderSize],
+            GrpcHeaderSize,
+            DateTime.UtcNow.AddMinutes(1),
+            TestContext.Current.CancellationToken);
+
+        var response = Assert.IsType<ExportClientGrpcResponse>(result);
+        Assert.False(response.Success);
+        Assert.Equal(StatusCode.Internal, response.Status?.StatusCode);
+        Assert.Equal(Status.NoReplyDetailMessage, response.Status?.Detail);
+        Assert.Null(response.GrpcStatusDetailsHeader);
+        Assert.False(RetryHelper.ShouldRetryRequest(response));
+        Assert.Single(listener.Messages, e => e.EventId == ResponseDeserializationFailedEventId);
+    }
 
     [Fact]
     public void SendExportRequest_ResponseExceedingMaxResponseSizeBytes_IsDiscardedAndNotRetryable()
@@ -604,7 +727,10 @@ public class OtlpGrpcExportClientTests
 #endif
     }
 
-    private sealed class StatusCodeHttpMessageHandler(System.Net.HttpStatusCode statusCode, byte[] body) : HttpMessageHandler
+    private sealed class StatusCodeHttpMessageHandler(
+        System.Net.HttpStatusCode statusCode,
+        byte[] body,
+        Action<HttpResponseMessage>? configureResponse = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(this.CreateResponse(request));
@@ -615,11 +741,16 @@ public class OtlpGrpcExportClientTests
 #endif
 
         private HttpResponseMessage CreateResponse(HttpRequestMessage request)
-            => new(statusCode)
+        {
+            var response = new HttpResponseMessage(statusCode)
             {
                 RequestMessage = request,
                 Content = new ByteArrayContent(body),
             };
+
+            configureResponse?.Invoke(response);
+            return response;
+        }
     }
 
     private sealed class OversizedResponseHandler(long totalBytes) : HttpMessageHandler

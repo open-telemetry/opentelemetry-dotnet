@@ -17,6 +17,17 @@ internal static class YamlLimitsValidator
     internal const int MaximumDepth = 128;
 
     /// <summary>
+    /// The maximum node depth to configure YamlDotNet with, which counts every node (including scalars)
+    /// from the document root at depth one.
+    /// </summary>
+    /// <remarks>
+    /// YamlDotNet defaults to 100. This allows <see cref="MaximumDepth"/> to be the limit that applies,
+    /// so that excessive nesting is reported with its position by <see cref="EnsureDepth"/>: one more
+    /// for the root being at depth zero and one more for a scalar inside the deepest collection.
+    /// </remarks>
+    internal const int MaximumYamlStreamDepth = MaximumDepth + 2;
+
+    /// <summary>
     /// The maximum number of nodes in the resolved document, where each alias counts every node it refers to.
     /// </summary>
     /// <remarks>
