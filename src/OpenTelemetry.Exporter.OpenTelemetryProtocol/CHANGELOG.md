@@ -21,6 +21,7 @@ Notes](../../RELEASENOTES.md).
   `ActivityExportProcessorOptions` for traces or
   `LogRecordExportProcessorOptions` for logs instead. Existing settings continue
   to work as fallbacks.
+  ([#8273](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8273))
 
 ## 1.22.0
 
