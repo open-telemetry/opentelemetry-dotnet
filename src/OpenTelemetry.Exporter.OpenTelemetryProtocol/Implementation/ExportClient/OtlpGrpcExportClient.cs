@@ -83,14 +83,56 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
 
             if (!httpResponse.IsSuccessStatusCode)
             {
-                // Handle non-retryable HTTP errors.
+                var errorTrailingHeaders = httpResponse.TrailingHeaders();
+                string? errorGrpcStatusDetailsHeader = null;
+                HttpResponseHeaders? errorHttpResponseHeaders = null;
+
+                if (!GrpcProtocolHelpers.TryGetResponseStatus(
+                    httpResponse,
+                    errorTrailingHeaders,
+                    out var errorStatus,
+                    out var errorStatusHeaders,
+                    fallbackToHeadersWhenTrailersPresent: true,
+                    throwOnMultipleMessageValues: false))
+                {
+                    var mappedStatusCode = GrpcProtocolHelpers.ResolveGrpcStatusCode(httpResponse.StatusCode);
+                    errorStatus = new Status(
+                        mappedStatusCode,
+                        $"Bad gRPC response. HTTP status code: {(int)httpResponse.StatusCode}");
+                    errorHttpResponseHeaders = httpResponse.Headers;
+                }
+                else if (errorStatus.StatusCode == StatusCode.OK)
+                {
+                    // gRPC requires final status in trailers whenever a response body is present.
+                    if (ReferenceEquals(errorStatusHeaders, errorTrailingHeaders) &&
+                        this.HasValidOtlpResponseMessage(httpResponse, cancellationToken))
+                    {
+                        OpenTelemetryProtocolExporterEventSource.Log.ExportSuccess(
+                            this.Endpoint,
+                            "Export completed successfully.");
+                        return SuccessExportResponse;
+                    }
+
+                    errorStatus = new Status(StatusCode.Internal, "Failed to deserialize response message.");
+                }
+                else if (errorStatus.StatusCode is StatusCode.ResourceExhausted or StatusCode.Unavailable)
+                {
+                    errorGrpcStatusDetailsHeader = GrpcProtocolHelpers.GetHeaderValue(
+                        errorStatusHeaders,
+                        GrpcStatusDetailsHeader,
+                        throwOnMultipleValues: false);
+                }
+
                 var ex = CreateStatusCodeException(httpResponse);
 
                 if (OpenTelemetryProtocolExporterEventSource.Log.IsEnabled(EventLevel.Error, EventKeywords.All))
                 {
                     // The body was buffered with the response, as CompletionOption is ResponseContentRead,
                     // so reading it cannot block and does not need to be bounded by the deadline.
-                    var response = TryGetResponseBody(httpResponse, Math.Min(this.MaxResponseSizeBytes, MaxLoggedResponseSizeBytes), cancellationToken);
+                    var response = TryGetResponseBody(
+                        httpResponse,
+                        Math.Min(this.MaxResponseSizeBytes, MaxLoggedResponseSizeBytes),
+                        cancellationToken);
                     OpenTelemetryProtocolExporterEventSource.Log.HttpRequestFailed(this.Endpoint, response, ex);
                 }
 
@@ -98,8 +140,9 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
                     success: false,
                     deadlineUtc: deadlineUtc,
                     exception: ex,
-                    status: null,
-                    grpcStatusDetailsHeader: null);
+                    status: errorStatus,
+                    grpcStatusDetailsHeader: errorGrpcStatusDetailsHeader,
+                    httpResponseHeaders: errorHttpResponseHeaders);
             }
 
             var trailingHeaders = httpResponse.TrailingHeaders();
@@ -234,6 +277,89 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
         }
     }
 
+    internal bool HasValidOtlpResponseMessage(HttpResponseMessage httpResponse, CancellationToken cancellationToken)
+    {
+        if (httpResponse.Content is not { } content || !IsGrpcProtobufContentType(content))
+        {
+            return false;
+        }
+
+        try
+        {
+#if NET
+            var stream = content.ReadAsStream(cancellationToken);
+#else
+            var stream = content.ReadAsStreamAsync().GetAwaiter().GetResult();
+#endif
+            var initialPosition = stream.CanSeek ? stream.Position : 0;
+            try
+            {
+                var header = new byte[GrpcMessageHeaderSize];
+                var headerBytesRead = 0;
+                while (headerBytesRead < GrpcMessageHeaderSize)
+                {
+                    var read = stream.Read(header, headerBytesRead, GrpcMessageHeaderSize - headerBytesRead);
+                    if (read == 0)
+                    {
+                        return false;
+                    }
+
+                    headerBytesRead += read;
+                }
+
+                // The client does not advertise grpc-accept-encoding, so only uncompressed gRPC frames
+                // (Compressed-Flag == 0) are accepted on non-2xx responses.
+                if (header[0] != 0)
+                {
+                    return false;
+                }
+
+                var messageLength = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(1, 4));
+                if (messageLength > (uint)this.MaxResponseSizeBytes)
+                {
+                    return false;
+                }
+
+                if (stream.CanSeek && stream.Length - stream.Position != messageLength)
+                {
+                    return false;
+                }
+
+                var frameLength = (int)messageLength;
+                var framePayload = new byte[frameLength];
+                var payloadBytesRead = 0;
+                while (payloadBytesRead < frameLength)
+                {
+                    var read = stream.Read(framePayload, payloadBytesRead, frameLength - payloadBytesRead);
+                    if (read == 0)
+                    {
+                        return false;
+                    }
+
+                    payloadBytesRead += read;
+                }
+
+                if (!stream.CanSeek && stream.ReadByte() != -1)
+                {
+                    return false;
+                }
+
+                return GrpcStatusDeserializer.TryValidateExportResponsePayload(framePayload, frameLength);
+            }
+            finally
+            {
+                if (stream.CanSeek)
+                {
+                    stream.Position = initialPosition;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     protected override HttpContent CreateHttpContent(byte[] buffer, int contentLength) =>
         this.CompressionEnabled
             ? this.CreateGZipHttpContent(buffer, contentLength)
@@ -241,6 +367,13 @@ internal sealed class OtlpGrpcExportClient : OtlpExportClient
 
     private static bool IsTransientNetworkError(HttpRequestException ex) =>
         ex.InnerException is SocketException { SocketErrorCode: SocketError.TimedOut or SocketError.ConnectionReset or SocketError.HostUnreachable or SocketError.ConnectionRefused };
+
+    private static bool IsGrpcProtobufContentType(HttpContent content)
+    {
+        var mediaType = content.Headers.ContentType?.MediaType;
+        return string.Equals(mediaType, "application/grpc", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(mediaType, "application/grpc+proto", StringComparison.OrdinalIgnoreCase);
+    }
 
     private StreamContent CreateGZipHttpContent(byte[] buffer, int contentLength)
     {
