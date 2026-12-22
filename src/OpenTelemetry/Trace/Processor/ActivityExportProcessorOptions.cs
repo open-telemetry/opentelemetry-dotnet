@@ -12,6 +12,7 @@ namespace OpenTelemetry.Trace;
 public class ActivityExportProcessorOptions
 {
     private BatchExportActivityProcessorOptions batchExportProcessorOptions;
+    private ExportProcessorType? exportProcessorType;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ActivityExportProcessorOptions"/> class.
@@ -27,14 +28,18 @@ public class ActivityExportProcessorOptions
         Debug.Assert(defaultBatchExportActivityProcessorOptions != null, "defaultBatchExportActivityProcessorOptions was null");
 
 #pragma warning disable CA1508 // Avoid dead conditional code
-        this.batchExportProcessorOptions = defaultBatchExportActivityProcessorOptions ?? new();
+        this.batchExportProcessorOptions = new(defaultBatchExportActivityProcessorOptions ?? new());
 #pragma warning restore CA1508 // Avoid dead conditional code
     }
 
     /// <summary>
     /// Gets or sets the export processor type to be used. The default value is <see cref="ExportProcessorType.Batch"/>.
     /// </summary>
-    public ExportProcessorType ExportProcessorType { get; set; } = ExportProcessorType.Batch;
+    public ExportProcessorType ExportProcessorType
+    {
+        get => this.exportProcessorType ?? ExportProcessorType.Batch;
+        set => this.exportProcessorType = value;
+    }
 
     /// <summary>
     /// Gets or sets the batch export options. Ignored unless <see cref="ExportProcessorType"/> is <see cref="ExportProcessorType.Batch"/>.
@@ -48,4 +53,6 @@ public class ActivityExportProcessorOptions
             this.batchExportProcessorOptions = value;
         }
     }
+
+    internal ExportProcessorType? ExportProcessorTypeValue => this.exportProcessorType;
 }

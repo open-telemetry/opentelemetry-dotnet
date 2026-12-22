@@ -1934,6 +1934,7 @@ public class OtlpLogExporterTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [Obsolete("Tests compatibility with obsolete OTLP exporter processor options.")]
     public void AddOtlpLogExporterUsesOtlpExporterProcessorTypeWhenLogRecordProcessorOptionsUnset(bool callUseOpenTelemetry)
     {
         var services = new ServiceCollection();
@@ -1960,6 +1961,7 @@ public class OtlpLogExporterTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [Obsolete("Tests compatibility with obsolete OTLP exporter processor options.")]
     public void AddOtlpLogExporterUsesOtlpExporterBatchOptionsWhenLogRecordProcessorOptionsUnset(bool callUseOpenTelemetry)
     {
         var services = new ServiceCollection();
@@ -1987,6 +1989,7 @@ public class OtlpLogExporterTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [Obsolete("Tests compatibility with obsolete OTLP exporter processor options.")]
     public void AddOtlpLogExporterMergesBatchOptionsBySetting(bool callUseOpenTelemetry)
     {
         var services = new ServiceCollection();
@@ -2025,6 +2028,7 @@ public class OtlpLogExporterTests
     [InlineData(ExportProcessorType.Batch, false)]
     [InlineData(ExportProcessorType.Simple, true)]
     [InlineData(ExportProcessorType.Batch, true)]
+    [Obsolete("Tests compatibility with obsolete OTLP exporter processor options.")]
     public void AddOtlpLogExporterLogRecordProcessorOptionsTest(ExportProcessorType processorType, bool callUseOpenTelemetry)
     {
         var services = new ServiceCollection();

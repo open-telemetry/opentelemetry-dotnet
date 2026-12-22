@@ -93,7 +93,8 @@ public static class OtlpTraceExporterHelperExtensions
                 sp,
                 exporterOptions,
                 sdkLimitOptions,
-                sp.GetRequiredService<IOptionsMonitor<ExperimentalOptions>>().Get(finalOptionsName));
+                sp.GetRequiredService<IOptionsMonitor<ExperimentalOptions>>().Get(finalOptionsName),
+                processorOptions: sp.GetRequiredService<IOptionsMonitor<ActivityExportProcessorOptions>>().Get(finalOptionsName));
         });
     }
 
@@ -102,16 +103,29 @@ public static class OtlpTraceExporterHelperExtensions
         OtlpExporterOptions exporterOptions,
         SdkLimitOptions sdkLimitOptions,
         ExperimentalOptions experimentalOptions,
-        Func<BaseExporter<Activity>, BaseExporter<Activity>>? configureExporterInstance = null)
-        => BuildOtlpExporterProcessor(
+        Func<BaseExporter<Activity>, BaseExporter<Activity>>? configureExporterInstance = null,
+        ActivityExportProcessorOptions? processorOptions = null)
+    {
+        var exporterBatchOptions = exporterOptions.BatchExportProcessorOptionsForFallback ?? new BatchExportActivityProcessorOptions();
+        var processorBatchOptions = processorOptions?.BatchExportProcessorOptions;
+        var batchOptions = new BatchExportProcessorOptions<Activity>
+        {
+            MaxQueueSize = processorBatchOptions?.MaxQueueSizeValue ?? exporterBatchOptions.MaxQueueSize,
+            ScheduledDelayMilliseconds = processorBatchOptions?.ScheduledDelayMillisecondsValue ?? exporterBatchOptions.ScheduledDelayMilliseconds,
+            ExporterTimeoutMilliseconds = processorBatchOptions?.ExporterTimeoutMillisecondsValue ?? exporterBatchOptions.ExporterTimeoutMilliseconds,
+            MaxExportBatchSize = processorBatchOptions?.MaxExportBatchSizeValue ?? exporterBatchOptions.MaxExportBatchSize,
+        };
+
+        return BuildOtlpExporterProcessor(
             serviceProvider,
             exporterOptions,
             sdkLimitOptions,
             experimentalOptions,
-            exporterOptions.ExportProcessorType,
-            exporterOptions.BatchExportProcessorOptions ?? new BatchExportActivityProcessorOptions(),
+            processorOptions?.ExportProcessorTypeValue ?? exporterOptions.ExportProcessorTypeValue ?? ExportProcessorType.Batch,
+            batchOptions,
             skipUseOtlpExporterRegistrationCheck: false,
             configureExporterInstance: configureExporterInstance);
+    }
 
     internal static BaseProcessor<Activity> BuildOtlpExporterProcessor(
         IServiceProvider serviceProvider,
