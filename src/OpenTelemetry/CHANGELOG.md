@@ -27,6 +27,9 @@ Notes](../../RELEASENOTES.md).
   created instead.
   ([#8269](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8269))
 
+* Trace processor options now keep their configured batch settings separate
+  from the shared batch processor defaults.
+
 ## 1.22.0
 
 Released 2026-Dec-14

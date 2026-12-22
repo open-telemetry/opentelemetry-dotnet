@@ -97,11 +97,11 @@ public sealed class OtlpHttpClientLoggingTests
                 {
                     if (namedOptions)
                     {
-                        options.AddOtlpExporter("NamedExporter", (exporter, processor) => ConfigureExporter(exporter));
+                        options.AddOtlpExporter("NamedExporter", ConfigureExporter);
                     }
                     else
                     {
-                        options.AddOtlpExporter((exporter, processor) => ConfigureExporter(exporter));
+                        options.AddOtlpExporter(ConfigureExporter);
                     }
                 }
                 else if (namedOptions)
@@ -154,11 +154,11 @@ public sealed class OtlpHttpClientLoggingTests
             => entry.LogLevel == LogLevel.Information
                 && entry.Category.StartsWith(OtlpLogExporterHttpClientCategory, StringComparison.Ordinal);
 
-        static void ConfigureExporter(OtlpExporterOptions options)
+        static void ConfigureExporter(OtlpExporterOptions options, LogRecordExportProcessorOptions processorOptions)
         {
             options.Protocol = OtlpExportProtocol.HttpProtobuf;
             options.Endpoint = new Uri("http://localhost:4318");
-            options.ExportProcessorType = ExportProcessorType.Simple;
+            processorOptions.ExportProcessorType = ExportProcessorType.Simple;
         }
     }
 

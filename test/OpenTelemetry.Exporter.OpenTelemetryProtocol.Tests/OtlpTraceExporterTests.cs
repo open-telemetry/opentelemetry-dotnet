@@ -8,6 +8,7 @@ using System.Net.Http;
 #endif
 using Google.Protobuf.Collections;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Serializer;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Transmission;
@@ -1405,18 +1406,83 @@ public sealed class OtlpTraceExporterTests : IDisposable
 #endif
     }
 
+    [Theory]
+    [InlineData(null, ExportProcessorType.Batch)]
+    [InlineData("named", ExportProcessorType.Batch)]
+    [InlineData(null, ExportProcessorType.Simple)]
+    [InlineData("named", ExportProcessorType.Simple)]
+    public void TraceProcessorOptionsConfigureStandaloneExporter(string? name, ExportProcessorType processorType)
+    {
+        var builder = Sdk.CreateTracerProviderBuilder();
+        builder.ConfigureServices(services =>
+            services.Configure<ActivityExportProcessorOptions>(name ?? Options.DefaultName, options =>
+            {
+                options.ExportProcessorType = processorType;
+                options.BatchExportProcessorOptions.ScheduledDelayMilliseconds = 1234;
+                options.BatchExportProcessorOptions.MaxExportBatchSize = 42;
+            }));
+
+        using var provider = builder.AddOtlpExporter(name, options => options.Protocol = OtlpExportProtocol.HttpProtobuf).Build();
+
+        var processor = Assert.IsType<BatchActivityExportProcessor>(Assert.IsType<TracerProviderSdk>(provider).Processor);
+        if (processorType == ExportProcessorType.Simple)
+        {
+            Assert.Equal(1, processor.MaxExportBatchSize);
+            Assert.Equal(0, processor.ExporterTimeoutMilliseconds);
+        }
+        else
+        {
+            Assert.Equal(1234, processor.ScheduledDelayMilliseconds);
+            Assert.Equal(42, processor.MaxExportBatchSize);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("named")]
+    [Obsolete("Tests compatibility with obsolete OTLP exporter processor options.")]
+    public void TraceProcessorOptionsOverrideLegacySettingsIndividually(string? name)
+    {
+        var builder = Sdk.CreateTracerProviderBuilder();
+        builder.ConfigureServices(services =>
+            services.Configure<ActivityExportProcessorOptions>(name ?? Options.DefaultName, options =>
+            {
+                options.ExportProcessorType = ExportProcessorType.Batch;
+                options.BatchExportProcessorOptions.ScheduledDelayMilliseconds = 1234;
+            }));
+
+        using var provider = builder.AddOtlpExporter(name, options =>
+        {
+            options.Protocol = OtlpExportProtocol.HttpProtobuf;
+            options.ExportProcessorType = ExportProcessorType.Simple;
+            options.BatchExportProcessorOptions.ScheduledDelayMilliseconds = 2000;
+            options.BatchExportProcessorOptions.MaxExportBatchSize = 42;
+        }).Build();
+
+        var processor = Assert.IsType<BatchActivityExportProcessor>(Assert.IsType<TracerProviderSdk>(provider).Processor);
+        Assert.Equal(1234, processor.ScheduledDelayMilliseconds);
+        Assert.Equal(42, processor.MaxExportBatchSize);
+    }
+
     [Fact]
-    public void Null_BatchExportProcessorOptions_SupportedTest() =>
-        Sdk.CreateTracerProviderBuilder()
+    [Obsolete("Tests compatibility with obsolete OTLP exporter processor options.")]
+    public void Null_BatchExportProcessorOptions_SupportedTest()
+    {
+        using var provider = Sdk.CreateTracerProviderBuilder()
             .AddOtlpExporter(
                 o =>
                 {
                     o.Protocol = OtlpExportProtocol.HttpProtobuf;
                     o.ExportProcessorType = ExportProcessorType.Batch;
                     o.BatchExportProcessorOptions = null!;
-                });
+                })
+            .Build();
+
+        Assert.IsType<BatchActivityExportProcessor>(Assert.IsType<TracerProviderSdk>(provider).Processor);
+    }
 
     [Fact]
+    [Obsolete("Tests compatibility with obsolete OTLP exporter processor options.")]
     public void SimpleExportProcessorTypeExportsEachSpanWithoutBlockingTheCallingThread()
     {
         const string ActivitySourceName = "otlp.simple.test";
