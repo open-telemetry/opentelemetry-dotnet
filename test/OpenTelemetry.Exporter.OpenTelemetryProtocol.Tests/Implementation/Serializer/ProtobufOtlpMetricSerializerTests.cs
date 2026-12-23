@@ -700,6 +700,62 @@ public static class ProtobufOtlpMetricSerializerTests
             DateTime.UtcNow.AddSeconds(-1)));
     }
 
+    [Fact]
+    public static void WriteMetricsData_InterleavedScopesWrittenAsSeveralRequests_AreGroupedByScopeInEachRequest()
+    {
+        var meterName = Utils.GetCurrentMethodName() + Guid.NewGuid().ToString("N");
+
+        // Two meters which share a name and differ by version are two scopes.
+        using var meter1 = new Meter(new MeterOptions(meterName) { Version = "1.0" });
+        using var meter2 = new Meter(new MeterOptions(meterName) { Version = "2.0" });
+
+        var exportedItems = new List<Metric>();
+
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meterName)
+            .AddInMemoryExporter(exportedItems)
+            .Build();
+
+        for (var i = 0; i < 8; i++)
+        {
+            (i % 2 == 0 ? meter1 : meter2).CreateCounter<long>($"counter-{i}").Add(i);
+        }
+
+        provider.ForceFlush();
+
+        var metrics = new Batch<Metric>([.. exportedItems], exportedItems.Count);
+        var limit = MeasureRequest(metrics) / 2;
+
+        var buffer = new byte[1024];
+        var cursor = default(ProtobufOtlpMetricSerializer.MetricsDataCursor);
+        var written = new List<string>();
+        var requestCount = 0;
+        bool completed;
+
+        do
+        {
+            var length = ProtobufOtlpMetricSerializer.WriteMetricsData(ref buffer, 0, Resource.Empty, metrics, out _, limit, ref cursor, out completed);
+
+            var scopeMetrics = Assert.Single(ParseRequest(buffer, length).ResourceMetrics).ScopeMetrics;
+
+            // Each request holds a scope at most once, with only the metrics of its meter.
+            Assert.Equal(scopeMetrics.Count, scopeMetrics.Select(s => s.Scope.Version).Distinct().Count());
+
+            foreach (var scope in scopeMetrics)
+            {
+                written.AddRange(scope.Metrics.Select(m => $"{scope.Scope.Version}/{m.Name}"));
+            }
+
+            requestCount++;
+        }
+        while (!completed);
+
+        Assert.True(requestCount > 1, "The batch was expected to be written as several requests.");
+        Assert.Equal(
+            ["1.0/counter-0", "1.0/counter-2", "1.0/counter-4", "1.0/counter-6", "2.0/counter-1", "2.0/counter-3", "2.0/counter-5", "2.0/counter-7"],
+            written);
+    }
+
     private static int MeasureRequest(Batch<Metric> metrics)
     {
         var buffer = new byte[1024];

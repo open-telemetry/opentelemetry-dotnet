@@ -13,6 +13,7 @@ internal readonly struct MetricStreamIdentity : IEquatable<MetricStreamIdentity>
 
     public MetricStreamIdentity(Instrument instrument, MetricStreamConfiguration? metricStreamConfiguration)
     {
+        this.Meter = instrument.Meter;
         this.MeterName = instrument.Meter.Name;
         this.MeterVersion = instrument.Meter.Version ?? string.Empty;
         this.MeterTags = instrument.Meter.Tags != null ? new Tags(instrument.Meter.Tags.ToArray()) : null;
@@ -30,6 +31,7 @@ internal readonly struct MetricStreamIdentity : IEquatable<MetricStreamIdentity>
         this.ExponentialHistogramMaxSize = (metricStreamConfiguration as Base2ExponentialBucketHistogramConfiguration)?.MaxSize ?? 0;
         this.ExponentialHistogramMaxScale = (metricStreamConfiguration as Base2ExponentialBucketHistogramConfiguration)?.MaxScale ?? 0;
         this.HistogramRecordMinMax = (metricStreamConfiguration as HistogramConfiguration)?.RecordMinMax ?? true;
+        this.MeterScopeHashCode = ComputeMeterScopeHashCode(this.MeterName, this.MeterVersion, this.MeterSchemaUrl, this.MeterTags);
 
 #if NET || NETSTANDARD2_1_OR_GREATER
         HashCode hashCode = default;
@@ -95,6 +97,15 @@ internal readonly struct MetricStreamIdentity : IEquatable<MetricStreamIdentity>
         this.hashCode = hash;
     }
 
+    /// <summary>
+    /// Gets the meter of the instrument the metric stream was created for. It is
+    /// not part of the identity: metric streams of different meters which share
+    /// a scope and an instrument are the same metric stream. Exporters which group
+    /// metrics by scope compare it by reference to tell, without comparing the
+    /// meter tags, that two metrics belong to the same scope.
+    /// </summary>
+    public Meter Meter { get; }
+
     public string MeterName { get; }
 
     public string MeterVersion { get; }
@@ -102,6 +113,14 @@ internal readonly struct MetricStreamIdentity : IEquatable<MetricStreamIdentity>
     public string MeterSchemaUrl { get; }
 
     public Tags? MeterTags { get; }
+
+    /// <summary>
+    /// Gets a hash code of the meter's instrumentation scope: its name, version,
+    /// schema URL and tags, with no tags and an empty set of tags hashing the
+    /// same. Exporters which group metrics by scope use it so that they do not
+    /// hash the scope on every export.
+    /// </summary>
+    public int MeterScopeHashCode { get; }
 
     public string InstrumentName { get; }
 
@@ -189,6 +208,29 @@ internal readonly struct MetricStreamIdentity : IEquatable<MetricStreamIdentity>
         && HistogramBoundsEqual(this.HistogramBucketBounds, other.HistogramBucketBounds);
 
     public override readonly int GetHashCode() => this.hashCode;
+
+    private static int ComputeMeterScopeHashCode(string meterName, string meterVersion, string meterSchemaUrl, Tags? meterTags)
+    {
+        var tagsHashCode = meterTags is { KeyValuePairs.Length: > 0 } tags ? tags.GetHashCode() : 0;
+
+#if NET || NETSTANDARD2_1_OR_GREATER
+        return HashCode.Combine(
+            StringComparer.Ordinal.GetHashCode(meterName),
+            StringComparer.Ordinal.GetHashCode(meterVersion),
+            StringComparer.Ordinal.GetHashCode(meterSchemaUrl),
+            tagsHashCode);
+#else
+        unchecked
+        {
+            var hash = 17;
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(meterName);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(meterVersion);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(meterSchemaUrl);
+            hash = (hash * 31) + tagsHashCode;
+            return hash;
+        }
+#endif
+    }
 
     private static double[]? GetExplicitBucketHistogramBounds(Instrument instrument, MetricStreamConfiguration? metricStreamConfiguration) => metricStreamConfiguration switch
     {
