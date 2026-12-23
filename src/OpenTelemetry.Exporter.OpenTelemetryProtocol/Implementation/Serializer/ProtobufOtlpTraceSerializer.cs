@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics;
+using OpenTelemetry.Internal;
 using OpenTelemetry.Trace;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Serializer;
@@ -69,6 +70,8 @@ internal static class ProtobufOtlpTraceSerializer
         ref int dirtyLength,
         int maxBufferSize = ProtobufSerializer.MaxBufferSize)
     {
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
         while (true)
         {
             var entryWritePosition = writePosition;

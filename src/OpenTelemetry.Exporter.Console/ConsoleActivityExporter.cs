@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics;
+using OpenTelemetry.Internal;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 
@@ -16,6 +17,8 @@ public class ConsoleActivityExporter : ConsoleExporter<Activity>
 
     public override ExportResult Export(in Batch<Activity> batch)
     {
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
         foreach (var activity in batch)
         {
             this.WriteLine($"Activity.TraceId:            {activity.TraceId}");

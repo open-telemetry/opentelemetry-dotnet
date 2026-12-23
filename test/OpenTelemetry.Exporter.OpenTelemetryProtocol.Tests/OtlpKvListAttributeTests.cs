@@ -8,6 +8,7 @@ using System.Globalization;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Serializer;
 using OpenTelemetry.Internal;
+using OpenTelemetry.Resources;
 using OtlpCommon = OpenTelemetry.Proto.Common.V1;
 using OtlpTrace = OpenTelemetry.Proto.Trace.V1;
 
@@ -821,32 +822,21 @@ public sealed class OtlpKvListAttributeTests : IDisposable
 
         Assert.NotNull(activity);
 
+        var batch = new Batch<Activity>([activity], 1);
         var buffer = new byte[4096];
-        int writePosition;
-        while (true)
-        {
-            try
-            {
-                var dirtyLength = 0;
-                writePosition = ProtobufOtlpTraceSerializer.WriteSpan(buffer, 0, new SdkLimitOptions(), activity, ref dirtyLength);
-                break;
-            }
-            catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException)
-            {
-                if (!ProtobufSerializer.IncreaseBufferSize(ref buffer, OtlpSignalType.Traces))
-                {
-                    throw;
-                }
-            }
-        }
+        var writePosition = ProtobufOtlpTraceSerializer.WriteTraceData(
+            ref buffer,
+            0,
+            new SdkLimitOptions(),
+            ResourceBuilder.CreateEmpty().Build(),
+            batch,
+            out _);
 
         Assert.True(buffer.Length > 4096);
 
         using var stream = new MemoryStream(buffer, 0, writePosition);
-        var scopeSpans = OtlpTrace.ScopeSpans.Parser.ParseFrom(stream);
-        var span = scopeSpans.Spans.FirstOrDefault();
-
-        Assert.NotNull(span);
+        var tracesData = OtlpTrace.TracesData.Parser.ParseFrom(stream);
+        var span = tracesData.ResourceSpans.Single().ScopeSpans.Single().Spans.Single();
 
         var attribute = span.Attributes.FirstOrDefault(a => a.Key == "items");
         Assert.NotNull(attribute);
@@ -881,32 +871,21 @@ public sealed class OtlpKvListAttributeTests : IDisposable
 
         Assert.NotNull(activity);
 
+        var batch = new Batch<Activity>([activity], 1);
         var buffer = new byte[4096];
-        int writePosition;
-        while (true)
-        {
-            try
-            {
-                var dirtyLength = 0;
-                writePosition = ProtobufOtlpTraceSerializer.WriteSpan(buffer, 0, new SdkLimitOptions(), activity, ref dirtyLength);
-                break;
-            }
-            catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException)
-            {
-                if (!ProtobufSerializer.IncreaseBufferSize(ref buffer, OtlpSignalType.Traces))
-                {
-                    throw;
-                }
-            }
-        }
+        var writePosition = ProtobufOtlpTraceSerializer.WriteTraceData(
+            ref buffer,
+            0,
+            new SdkLimitOptions(),
+            ResourceBuilder.CreateEmpty().Build(),
+            batch,
+            out _);
 
         Assert.True(buffer.Length > 4096);
 
         using var stream = new MemoryStream(buffer, 0, writePosition);
-        var scopeSpans = OtlpTrace.ScopeSpans.Parser.ParseFrom(stream);
-        var span = scopeSpans.Spans.FirstOrDefault();
-
-        Assert.NotNull(span);
+        var tracesData = OtlpTrace.TracesData.Parser.ParseFrom(stream);
+        var span = tracesData.ResourceSpans.Single().ScopeSpans.Single().Spans.Single();
 
         var attribute = span.Attributes.FirstOrDefault(a => a.Key == "kvList");
         Assert.NotNull(attribute);
@@ -918,6 +897,74 @@ public sealed class OtlpKvListAttributeTests : IDisposable
         Assert.Equal(largeString, values[0].Value.StringValue);
         Assert.Equal("count", values[1].Key);
         Assert.Equal(9, values[1].Value.IntValue);
+    }
+
+    [Fact]
+    public void KvListSnapshotIsScopedToEachSerializationOperation()
+    {
+        var entries = new List<KeyValuePair<string, object?>>
+        {
+            new("key", "first"),
+        };
+        IEnumerable<KeyValuePair<string, object?>> kvList = entries.Select(x => x);
+        var kvp = new KeyValuePair<string, object?>("kvList", kvList);
+
+        Assert.True(TryTransformTag(kvp, out var first));
+        Assert.Equal("first", Assert.Single(first.Value.KvlistValue.Values).Value.StringValue);
+
+        entries[0] = new("key", "second");
+
+        Assert.True(TryTransformTag(kvp, out var second));
+        Assert.Equal("second", Assert.Single(second.Value.KvlistValue.Values).Value.StringValue);
+    }
+
+    [Fact]
+    public void TopLevelKvListSkipsNullKeyEntries()
+    {
+        var kvList = new List<KeyValuePair<string, object?>>
+        {
+            new("keep", "value"),
+            default,
+            new("count", 3L),
+        };
+        var kvp = new KeyValuePair<string, object?>("kvList", kvList);
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, attribute.Value.ValueCase);
+
+        var values = attribute.Value.KvlistValue.Values;
+        Assert.Equal(2, values.Count);
+        Assert.Equal("keep", values[0].Key);
+        Assert.Equal("value", values[0].Value.StringValue);
+        Assert.Equal("count", values[1].Key);
+        Assert.Equal(3, values[1].Value.IntValue);
+    }
+
+    [Fact]
+    public void KvListInsideArrayDictionaryIsSnapshottedBeforeWritingValues()
+    {
+        var map = new Dictionary<string, object?>
+        {
+            ["before"] = 1L,
+        };
+        map["mutating"] = new MutatingDictionaryValue(map, "mutated", "added");
+        map["after"] = 2L;
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { map });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, attribute.Value.ValueCase);
+
+        var mapValue = Assert.Single(attribute.Value.ArrayValue.Values);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, mapValue.ValueCase);
+
+        var values = mapValue.KvlistValue.Values;
+        Assert.Equal(3, values.Count);
+        Assert.Equal("before", values[0].Key);
+        Assert.Equal(1, values[0].Value.IntValue);
+        Assert.Equal("mutating", values[1].Key);
+        Assert.Equal("mutated", values[1].Value.StringValue);
+        Assert.Equal("after", values[2].Key);
+        Assert.Equal(2, values[2].Value.IntValue);
     }
 
     [Fact]
@@ -1177,6 +1224,15 @@ public sealed class OtlpKvListAttributeTests : IDisposable
     private sealed class ThrowingToString
     {
         public override string ToString() => throw new InvalidOperationException("ToString failure");
+    }
+
+    private sealed class MutatingDictionaryValue(Dictionary<string, object?> dictionary, string key, object? value)
+    {
+        public override string ToString()
+        {
+            dictionary[key] = value;
+            return "mutated";
+        }
     }
 
     private sealed class SingleUseKvList(params KeyValuePair<string, object?>[] items) : IEnumerable<KeyValuePair<string, object?>>

@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using OpenTelemetry.Internal;
 using OpenTelemetry.Metrics;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Serializer;
@@ -160,6 +161,8 @@ internal static class ProtobufOtlpMetricSerializer
         int maxBufferSize,
         ref WriteState state)
     {
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
         var entryWritePosition = writePosition;
 
         while (true)

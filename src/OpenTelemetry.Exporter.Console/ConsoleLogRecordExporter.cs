@@ -46,6 +46,8 @@ public class ConsoleLogRecordExporter : ConsoleExporter<LogRecord>
             return ExportResult.Failure;
         }
 
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
         foreach (var logRecord in batch)
         {
             var timestamp = logRecord.Timestamp;

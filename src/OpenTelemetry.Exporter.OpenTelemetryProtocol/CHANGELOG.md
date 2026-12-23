@@ -19,7 +19,9 @@ Notes](../../RELEASENOTES.md).
 
 * Fixed the OTLP exporter writing .NET type names instead of `kvlist_value`
   entries for key/value lists nested inside array attributes. Key/value lists
-  now have duplicate keys resolved with the last value winning.
+  now have duplicate keys resolved with the last value winning, and a key/value
+  list that cannot be enumerated falls back to a string instead of dropping its
+  sibling array elements.
   ([#8267](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8267))
 
 ## 1.22.0

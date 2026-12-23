@@ -4,7 +4,6 @@
 using System.Collections;
 using System.Diagnostics;
 using System.Globalization;
-using System.Runtime.CompilerServices;
 
 namespace OpenTelemetry.Internal;
 
@@ -13,9 +12,6 @@ internal abstract class TagWriter<TTagState, TArrayState>
     where TArrayState : notnull
 {
     internal const int MaxRecursionDepth = 3; // TODO https://github.com/open-telemetry/semantic-conventions/issues/3648
-
-    private static readonly ConditionalWeakTable<object, DeduplicatedKeysSnapshot> DeduplicatedKeysCache = new();
-    private static readonly object DeduplicatedKeysCacheLock = new();
 
     [ThreadStatic]
     private static int recursionDepth;
@@ -42,6 +38,8 @@ internal abstract class TagWriter<TTagState, TArrayState>
         object? value,
         int? tagValueMaxLength = null)
     {
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
         if (value == null)
         {
             return this.TryWriteEmptyTag(ref state, key, value);
@@ -224,25 +222,22 @@ internal abstract class TagWriter<TTagState, TArrayState>
             return false;
         }
 
-        lock (DeduplicatedKeysCacheLock)
+        if (!DeduplicatedKeysScope.TryGetSnapshot(source, out var snapshot))
         {
-            if (!DeduplicatedKeysCache.TryGetValue(source, out var snapshot))
-            {
-                snapshot = TryDeduplicateEntries(kvList, maxEntries, out var deduplicated)
-                    ? new DeduplicatedKeysSnapshot(deduplicated)
-                    : DeduplicatedKeysSnapshot.TooMany;
-                DeduplicatedKeysCache.Add(source, snapshot);
-            }
-
-            if (snapshot.Entries != null && snapshot.Entries.Count <= maxEntries)
-            {
-                result = snapshot.Entries;
-                return true;
-            }
-
-            result = kvList;
-            return false;
+            snapshot = TryDeduplicateEntries(kvList, maxEntries, out var deduplicated)
+                ? new DeduplicatedKeysSnapshot(deduplicated)
+                : DeduplicatedKeysSnapshot.TooMany;
+            DeduplicatedKeysScope.AddSnapshot(source, snapshot);
         }
+
+        if (snapshot.Entries != null && snapshot.Entries.Count <= maxEntries)
+        {
+            result = snapshot.Entries;
+            return true;
+        }
+
+        result = kvList;
+        return false;
     }
 
     /// <summary>
@@ -383,6 +378,11 @@ internal abstract class TagWriter<TTagState, TArrayState>
             if (++enumerated > maxEntries)
             {
                 return false;
+            }
+
+            if (kvp.Key is null)
+            {
+                continue;
             }
 
             if (indexes.TryGetValue(kvp.Key, out var index))
@@ -979,12 +979,5 @@ internal abstract class TagWriter<TTagState, TArrayState>
         {
             this.arrayWriter.WriteStringValue(ref state, value);
         }
-    }
-
-    private sealed class DeduplicatedKeysSnapshot(List<KeyValuePair<string, object?>>? entries)
-    {
-        public static readonly DeduplicatedKeysSnapshot TooMany = new(null);
-
-        public List<KeyValuePair<string, object?>>? Entries { get; } = entries;
     }
 }

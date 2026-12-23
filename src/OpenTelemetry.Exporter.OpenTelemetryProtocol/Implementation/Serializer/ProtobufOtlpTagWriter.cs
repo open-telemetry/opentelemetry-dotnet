@@ -422,6 +422,13 @@ internal sealed class ProtobufOtlpTagWriter : TagWriter<ProtobufOtlpTagWriter.Ot
         int kvlistLengthPos = state.WritePosition;
         state.WritePosition += ReserveSizeForLength;
 
+        // A dictionary is enumerated live otherwise; serializing a value whose ToString
+        // mutates the dictionary would invalidate the enumerator and drop the whole map.
+        if (kvList is Dictionary<string, object?> dictionary)
+        {
+            kvList = new List<KeyValuePair<string, object?>>(dictionary);
+        }
+
         try
         {
             foreach (var kvp in kvList)
