@@ -21,9 +21,11 @@ internal static class ProtobufOtlpTraceSerializer
     [ThreadStatic]
     private static Dictionary<InstrumentationScope, List<Activity>>? scopeTracesList;
 
-    // Note: ActivitySource does not override Equals or GetHashCode, so this
-    // dictionary compares sources by reference. It saves building and hashing
-    // an InstrumentationScope for every source change in an interleaved batch.
+    // Note: This dictionary compares sources by reference. It saves building and
+    // hashing an InstrumentationScope for every source change in an interleaved
+    // batch. ActivitySource is not sealed, so the default comparer could run an
+    // override of Equals or GetHashCode, which could merge different scopes or
+    // throw outside the handling of grouping failures.
     [ThreadStatic]
     private static Dictionary<ActivitySource, List<Activity>>? sourceTracesList;
 
@@ -39,7 +41,7 @@ internal static class ProtobufOtlpTraceSerializer
         dirtyLength = 0;
         activityListPool ??= [];
         scopeTracesList ??= [];
-        sourceTracesList ??= [];
+        sourceTracesList ??= new(ActivitySourceReferenceEqualityComparer.Instance);
 
         // Note: The grouped batch is held in thread-static state, so it has to be
         // released even when serialization fails. TryWriteResourceSpans rethrows
@@ -881,5 +883,20 @@ internal static class ProtobufOtlpTraceSerializer
         private static bool TagEquals(KeyValuePair<string, object?> tag, KeyValuePair<string, object?> otherTag)
             => string.Equals(tag.Key, otherTag.Key, StringComparison.Ordinal)
             && (ReferenceEquals(tag.Value, otherTag.Value) || (tag.Value?.Equals(otherTag.Value) ?? otherTag.Value == null));
+    }
+
+    private sealed class ActivitySourceReferenceEqualityComparer : IEqualityComparer<ActivitySource>
+    {
+        public static readonly ActivitySourceReferenceEqualityComparer Instance = new();
+
+        private ActivitySourceReferenceEqualityComparer()
+        {
+        }
+
+        public bool Equals(ActivitySource? x, ActivitySource? y)
+            => ReferenceEquals(x, y);
+
+        public int GetHashCode(ActivitySource obj)
+            => RuntimeHelpers.GetHashCode(obj);
     }
 }

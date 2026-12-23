@@ -341,6 +341,45 @@ public sealed class OtlpMetricsExporterTests : IDisposable
         Assert.Equal(["counter-2", "counter-5"], Assert.Single(resourceMetrics.ScopeMetrics, s => s.Scope.Name == otherMeter.Name).Metrics.Select(m => m.Name));
     }
 
+    [Fact]
+    public void MetricsFromDerivedMetersWhoseEqualityThrowsAreExportedWithTheRestOfTheBatch()
+    {
+        var name = nameof(this.MetricsFromDerivedMetersWhoseEqualityThrowsAreExportedWithTheRestOfTheBatch);
+
+        // Note: The scope tags make comparing the two scopes throw, so each meter
+        // is grouped on its own, by reference. The meters' own Equals and
+        // GetHashCode also throw, so that has to run no code of theirs.
+        using var faultyMeter1 = new OverriddenEqualityMeter(new MeterOptions(name)
+        {
+            Tags = [new("key", new ThrowingEqualityTagValue(throwOnGetHashCode: false, throwOnEquals: true))],
+        });
+        using var faultyMeter2 = new OverriddenEqualityMeter(new MeterOptions(name)
+        {
+            Tags = [new("key", new ThrowingEqualityTagValue(throwOnGetHashCode: false, throwOnEquals: true))],
+        });
+        using var otherMeter = new Meter(name + ".Other");
+
+        OtlpMetrics.ResourceMetrics resourceMetrics;
+        faultyMeter1.ThrowOnEquality = faultyMeter2.ThrowOnEquality = true;
+        try
+        {
+            resourceMetrics = ExportOneCounterPerMeter(faultyMeter1, faultyMeter2, otherMeter, faultyMeter1, faultyMeter2, otherMeter);
+        }
+        finally
+        {
+            faultyMeter1.ThrowOnEquality = faultyMeter2.ThrowOnEquality = false;
+        }
+
+        Assert.Equal(3, resourceMetrics.ScopeMetrics.Count);
+
+        var faultyScopeMetrics = resourceMetrics.ScopeMetrics.Where(s => s.Scope.Name == name).ToList();
+        Assert.Equal(2, faultyScopeMetrics.Count);
+        Assert.Contains(faultyScopeMetrics, s => s.Metrics.Select(m => m.Name).SequenceEqual(["counter-0", "counter-3"]));
+        Assert.Contains(faultyScopeMetrics, s => s.Metrics.Select(m => m.Name).SequenceEqual(["counter-1", "counter-4"]));
+
+        Assert.Equal(["counter-2", "counter-5"], Assert.Single(resourceMetrics.ScopeMetrics, s => s.Scope.Name == otherMeter.Name).Metrics.Select(m => m.Name));
+    }
+
     [Theory]
     [InlineData("test_gauge", null, null, 123L, null)]
     [InlineData("test_gauge", null, null, null, 123.45)]

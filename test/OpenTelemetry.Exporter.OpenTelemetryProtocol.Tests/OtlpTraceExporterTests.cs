@@ -542,6 +542,49 @@ public sealed class OtlpTraceExporterTests : IDisposable
     }
 
     [Fact]
+    public void SpansFromDerivedActivitySourcesWhichCompareEqualAreExportedAsSeparateScopes()
+    {
+        var name = nameof(this.SpansFromDerivedActivitySourcesWhichCompareEqualAreExportedAsSeparateScopes);
+
+        // Note: The two sources override Equals and GetHashCode to compare equal,
+        // but they report different versions, so they are different scopes.
+        using var source1 = new OverriddenEqualityActivitySource(new ActivitySourceOptions(name) { Version = "1.0" });
+        using var source2 = new OverriddenEqualityActivitySource(new ActivitySourceOptions(name) { Version = "2.0" });
+
+        var resourceSpans = ExportOneSpanPerActivitySource(source1, source2, source1, source2);
+
+        Assert.Equal(2, resourceSpans.ScopeSpans.Count);
+        Assert.Equal(["span-0", "span-2"], Assert.Single(resourceSpans.ScopeSpans, s => s.Scope.Version == "1.0").Spans.Select(s => s.Name));
+        Assert.Equal(["span-1", "span-3"], Assert.Single(resourceSpans.ScopeSpans, s => s.Scope.Version == "2.0").Spans.Select(s => s.Name));
+    }
+
+    [Fact]
+    public void SpansFromDerivedActivitySourcesWhoseEqualityThrowsAreExportedWithTheRestOfTheBatch()
+    {
+        var name = nameof(this.SpansFromDerivedActivitySourcesWhoseEqualityThrowsAreExportedWithTheRestOfTheBatch);
+
+        using var faultySource1 = new OverriddenEqualityActivitySource(new ActivitySourceOptions(name) { Version = "1.0" });
+        using var faultySource2 = new OverriddenEqualityActivitySource(new ActivitySourceOptions(name) { Version = "2.0" });
+        using var otherSource = new ActivitySource(new ActivitySourceOptions(name + ".Other"));
+
+        OtlpTrace.ResourceSpans resourceSpans;
+        faultySource1.ThrowOnEquality = faultySource2.ThrowOnEquality = true;
+        try
+        {
+            resourceSpans = ExportOneSpanPerActivitySource(faultySource1, faultySource2, otherSource, faultySource1, faultySource2, otherSource);
+        }
+        finally
+        {
+            faultySource1.ThrowOnEquality = faultySource2.ThrowOnEquality = false;
+        }
+
+        Assert.Equal(3, resourceSpans.ScopeSpans.Count);
+        Assert.Equal(["span-0", "span-3"], Assert.Single(resourceSpans.ScopeSpans, s => s.Scope.Version == "1.0").Spans.Select(s => s.Name));
+        Assert.Equal(["span-1", "span-4"], Assert.Single(resourceSpans.ScopeSpans, s => s.Scope.Version == "2.0").Spans.Select(s => s.Name));
+        Assert.Equal(["span-2", "span-5"], Assert.Single(resourceSpans.ScopeSpans, s => s.Scope.Name == otherSource.Name).Spans.Select(s => s.Name));
+    }
+
+    [Fact]
     public void ScopeAttributesLimitsTest()
     {
         var sdkOptions = new SdkLimitOptions()

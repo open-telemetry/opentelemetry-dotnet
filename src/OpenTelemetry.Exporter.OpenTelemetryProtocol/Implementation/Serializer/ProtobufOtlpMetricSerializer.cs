@@ -37,6 +37,8 @@ internal static class ProtobufOtlpMetricSerializer
 
     // The meters of the batch whose scope could not be compared with another
     // scope, which are grouped on their own. Only created once that happens.
+    // Meters are compared by reference: Meter is not sealed, so the default
+    // comparer could run an override of Equals or GetHashCode, which could throw.
     [ThreadStatic]
     private static HashSet<Meter>? metersGroupedOnTheirOwn;
 
@@ -196,7 +198,7 @@ internal static class ProtobufOtlpMetricSerializer
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 OpenTelemetryProtocolExporterEventSource.Log.InstrumentationScopeGroupingFailed(scope.Name, ex);
-                (metersGroupedOnTheirOwn ??= []).Add(scope.Meter);
+                (metersGroupedOnTheirOwn ??= new(MeterReferenceEqualityComparer.Instance)).Add(scope.Meter);
             }
         }
 
@@ -1722,5 +1724,20 @@ internal static class ProtobufOtlpMetricSerializer
         public int FieldNumber { get; } = fieldNumber;
 
         public byte[] Bytes { get; } = bytes;
+    }
+
+    private sealed class MeterReferenceEqualityComparer : IEqualityComparer<Meter>
+    {
+        public static readonly MeterReferenceEqualityComparer Instance = new();
+
+        private MeterReferenceEqualityComparer()
+        {
+        }
+
+        public bool Equals(Meter? x, Meter? y)
+            => ReferenceEquals(x, y);
+
+        public int GetHashCode(Meter obj)
+            => RuntimeHelpers.GetHashCode(obj);
     }
 }
