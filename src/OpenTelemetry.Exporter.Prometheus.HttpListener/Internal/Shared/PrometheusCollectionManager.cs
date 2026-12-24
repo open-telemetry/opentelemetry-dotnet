@@ -661,6 +661,10 @@ internal sealed class PrometheusCollectionManager
         var protocols = collectionContext.FreezeProtocols();
         HashSet<PrometheusProtocol>? successfulProtocols = null;
 
+        // One collection writes the same metric batch for every registered protocol, so keep
+        // label snapshots across the whole protocol loop.
+        using var deduplicatedKeysScope = DeduplicatedKeysScope.BeginIfNone();
+
         foreach (var protocol in protocols)
         {
             var state = this.GetProtocolState(protocol);

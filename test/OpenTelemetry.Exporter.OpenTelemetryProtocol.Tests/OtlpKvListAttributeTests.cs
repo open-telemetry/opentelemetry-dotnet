@@ -968,6 +968,73 @@ public sealed class OtlpKvListAttributeTests : IDisposable
     }
 
     [Fact]
+    public void KvListInsideArraySnapshotsSingleUseCollectionAcrossReferences()
+    {
+        var collection = new SingleUseCollection(new KeyValuePair<string, object?>("id", 42L));
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { collection, collection });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, attribute.Value.ValueCase);
+
+        var maps = attribute.Value.ArrayValue.Values;
+        Assert.Equal(2, maps.Count);
+        foreach (var map in maps)
+        {
+            Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, map.ValueCase);
+            var value = Assert.Single(map.KvlistValue.Values);
+            Assert.Equal("id", value.Key);
+            Assert.Equal(42, value.Value.IntValue);
+        }
+    }
+
+    [Fact]
+    public void KvListInsideArraySnapshotsSingleUseValueTypeAcrossReferences()
+    {
+        var inner = new SingleUseKvList(new KeyValuePair<string, object?>("id", 42L));
+        object boxed = new SingleUseValueTypeKvList(inner);
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { boxed, boxed });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, attribute.Value.ValueCase);
+
+        var maps = attribute.Value.ArrayValue.Values;
+        Assert.Equal(2, maps.Count);
+        foreach (var map in maps)
+        {
+            Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, map.ValueCase);
+            var value = Assert.Single(map.KvlistValue.Values);
+            Assert.Equal("id", value.Key);
+            Assert.Equal(42, value.Value.IntValue);
+        }
+    }
+
+    [Fact]
+    public void KvListInsideArrayDictionarySnapshotSurvivesRetryAfterValueMutatesDictionary()
+    {
+        var largeValue = new string('v', 3000);
+        var map = new Dictionary<string, object?>
+        {
+            ["mutating"] = null,
+            ["large"] = largeValue,
+        };
+        map["mutating"] = new MutatingDictionaryValue(map, "added", 1L);
+
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { map });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, attribute.Value.ValueCase);
+
+        var mapValue = Assert.Single(attribute.Value.ArrayValue.Values);
+        var values = mapValue.KvlistValue.Values;
+        Assert.Equal(2, values.Count);
+        Assert.Equal("mutating", values[0].Key);
+        Assert.Equal("mutated", values[0].Value.StringValue);
+        Assert.Equal("large", values[1].Key);
+        Assert.Equal(largeValue, values[1].Value.StringValue);
+        Assert.DoesNotContain(values, static value => value.Key == "added");
+    }
+
+    [Fact]
     public void KvListInsideArrayRepeatedSingleUseReferenceIsSerializedForEachElement()
     {
         var singleUseKvList = new SingleUseKvList(
@@ -1206,6 +1273,14 @@ public sealed class OtlpKvListAttributeTests : IDisposable
         return false;
     }
 
+    private readonly struct SingleUseValueTypeKvList(SingleUseKvList inner)
+        : IEnumerable<KeyValuePair<string, object?>>
+    {
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() => inner.GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
+    }
+
     private sealed class ThrowIfEnumeratedKvList : IEnumerable<KeyValuePair<string, object?>>
     {
         public int EnumerationCount { get; private set; }
@@ -1249,6 +1324,30 @@ public sealed class OtlpKvListAttributeTests : IDisposable
             this.enumerated = true;
             return ((IEnumerable<KeyValuePair<string, object?>>)items).GetEnumerator();
         }
+
+        IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
+    }
+
+    private sealed class SingleUseCollection(params KeyValuePair<string, object?>[] items)
+        : ICollection<KeyValuePair<string, object?>>
+    {
+        private readonly SingleUseKvList inner = new(items);
+
+        public int Count => items.Length;
+
+        public bool IsReadOnly => true;
+
+        public void Add(KeyValuePair<string, object?> item) => throw new NotSupportedException();
+
+        public void Clear() => throw new NotSupportedException();
+
+        public bool Contains(KeyValuePair<string, object?> item) => throw new NotSupportedException();
+
+        public void CopyTo(KeyValuePair<string, object?>[] array, int arrayIndex) => throw new NotSupportedException();
+
+        public bool Remove(KeyValuePair<string, object?> item) => throw new NotSupportedException();
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() => this.inner.GetEnumerator();
 
         IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
     }

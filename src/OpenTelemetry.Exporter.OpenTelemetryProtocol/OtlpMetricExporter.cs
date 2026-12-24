@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Serializer;
 using OpenTelemetry.Exporter.OpenTelemetryProtocol.Implementation.Transmission;
+using OpenTelemetry.Internal;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 
@@ -106,6 +107,10 @@ public class OtlpMetricExporter : BaseExporter<Metric>
             var cursor = default(ProtobufOtlpMetricSerializer.MetricsDataCursor);
             var requestCount = 0;
             bool completed;
+
+            // Each split request serializes the same meter tags again, so keep their snapshots
+            // for the whole export rather than only for one serializer call.
+            using var deduplicatedKeysScope = DeduplicatedKeysScope.BeginIfNone();
 
             do
             {

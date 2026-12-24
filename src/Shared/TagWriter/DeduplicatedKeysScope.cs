@@ -7,11 +7,22 @@ namespace OpenTelemetry.Internal;
 
 internal readonly struct DeduplicatedKeysScope : IDisposable
 {
+    // Snapshots retain map entries for retries and repeated references. Bound both their number
+    // and entries per operation so many distinct large maps cannot retain unbounded memory.
+    private const int MaxSnapshotSources = 4096;
+    private const int MaxSnapshotEntries = 1 << 20;
+
     [ThreadStatic]
     private static Dictionary<object, DeduplicatedKeysSnapshot>? snapshots;
 
     [ThreadStatic]
     private static bool active;
+
+    [ThreadStatic]
+    private static int snapshotSourceCount;
+
+    [ThreadStatic]
+    private static int snapshotEntryCount;
 
     private readonly bool owner;
 
@@ -29,6 +40,8 @@ internal readonly struct DeduplicatedKeysScope : IDisposable
 
         active = true;
         snapshots?.Clear();
+        snapshotSourceCount = 0;
+        snapshotEntryCount = 0;
         return new DeduplicatedKeysScope(owner: true);
     }
 
@@ -44,10 +57,20 @@ internal readonly struct DeduplicatedKeysScope : IDisposable
         return false;
     }
 
-    public static void AddSnapshot(object source, DeduplicatedKeysSnapshot snapshot)
+    public static bool TryAddSnapshot(object source, DeduplicatedKeysSnapshot snapshot)
     {
+        var entryCount = snapshot.Entries?.Count ?? 0;
+        if (snapshotSourceCount >= MaxSnapshotSources ||
+            entryCount > MaxSnapshotEntries - snapshotEntryCount)
+        {
+            return false;
+        }
+
         snapshots ??= new(SourceReferenceComparer.Instance);
         snapshots[source] = snapshot;
+        snapshotSourceCount++;
+        snapshotEntryCount += entryCount;
+        return true;
     }
 
     public void Dispose()
@@ -55,6 +78,8 @@ internal readonly struct DeduplicatedKeysScope : IDisposable
         if (this.owner)
         {
             snapshots?.Clear();
+            snapshotSourceCount = 0;
+            snapshotEntryCount = 0;
             active = false;
         }
     }

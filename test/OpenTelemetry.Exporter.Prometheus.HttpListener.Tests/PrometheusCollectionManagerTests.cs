@@ -1,6 +1,7 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Diagnostics.Tracing;
@@ -1225,6 +1226,78 @@ public sealed class PrometheusCollectionManagerTests
             Assert.Contains("counter_int_created", openMetricsPayload, StringComparison.Ordinal);
             Assert.Contains("# TYPE counter_int_total counter", prometheusPayload, StringComparison.Ordinal);
             Assert.DoesNotContain("counter_int_created", prometheusPayload, StringComparison.Ordinal);
+        }
+        finally
+        {
+            exporter.CollectionManager.ExitCollect(firstResponse);
+            exporter.CollectionManager.ExitCollect(secondResponse);
+        }
+    }
+
+    [Fact]
+    public async Task OnCollectSerializesSingleUseMapLabelForEveryProtocol()
+    {
+        using var meter = CreateMeter();
+#if PROMETHEUS_HTTP_LISTENER
+        using var provider = CreateMeterProviderWithRandomPort(meter);
+#elif PROMETHEUS_ASPNETCORE
+        using var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(meter.Name)
+            .AddPrometheusExporter(options => options.ScrapeResponseCacheDurationMilliseconds = 0)
+            .Build();
+#endif
+
+#pragma warning disable CA2000 // MeterProvider owns exporter lifecycle
+        var exporter = GetExporter(provider);
+#pragma warning restore CA2000 // MeterProvider owns exporter lifecycle
+
+        var firstCollectStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowFirstCollectToContinue = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var originalCollect = exporter.Collect;
+        exporter.Collect = (timeout) =>
+        {
+            firstCollectStarted.TrySetResult(true);
+            Assert.True(allowFirstCollectToContinue.Task.Wait(TimeSpan.FromSeconds(5)), "First collection did not resume.");
+            return originalCollect!(timeout);
+        };
+
+        var map = new SingleUseKvList(new KeyValuePair<string, object?>("a", 1));
+        meter.CreateCounter<int>("counter_int").Add(1, new KeyValuePair<string, object?>("map", map));
+
+        var firstCollectTask = Task.Run(async () => await EnterCollectAsync(exporter, GetProtocol(openMetricsRequested: false)));
+        await firstCollectStarted.Task;
+
+        var secondCollectStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+#pragma warning disable CA2025 // The test awaits the scheduled work before disposing the provider/exporter.
+        var secondCollectTask = Task.Run(async () =>
+        {
+            var collectTask = EnterCollectAsync(exporter, GetProtocol(openMetricsRequested: true));
+            secondCollectStarted.SetResult(true);
+            return await collectTask;
+        });
+#pragma warning restore CA2025 // The test awaits the scheduled work before disposing the provider/exporter.
+
+        await secondCollectStarted.Task;
+        allowFirstCollectToContinue.SetResult(true);
+
+        var all = Task.WhenAll(firstCollectTask, secondCollectTask);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var completion = await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(5), cts.Token));
+        Assert.Same(all, completion);
+
+        var firstResponse = await firstCollectTask;
+        var secondResponse = await secondCollectTask;
+
+        try
+        {
+            Assert.True(firstResponse.Succeeded);
+            Assert.True(secondResponse.Succeeded);
+
+            var firstPayload = Encoding.UTF8.GetString(firstResponse.View.Array!, firstResponse.View.Offset, firstResponse.View.Count);
+            var secondPayload = Encoding.UTF8.GetString(secondResponse.View.Array!, secondResponse.View.Offset, secondResponse.View.Count);
+
+            Assert.Contains("map=\"{\\\"a\\\":1}\"", firstPayload, StringComparison.Ordinal);
+            Assert.Contains("map=\"{\\\"a\\\":1}\"", secondPayload, StringComparison.Ordinal);
         }
         finally
         {
@@ -3794,6 +3867,24 @@ public sealed class PrometheusCollectionManagerTests
     private sealed class CallbackLabelValue(Func<string> getValue)
     {
         public override string ToString() => getValue();
+    }
+
+    private sealed class SingleUseKvList(params KeyValuePair<string, object?>[] items) : IEnumerable<KeyValuePair<string, object?>>
+    {
+        private bool enumerated;
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            if (this.enumerated)
+            {
+                return Enumerable.Empty<KeyValuePair<string, object?>>().GetEnumerator();
+            }
+
+            this.enumerated = true;
+            return ((IEnumerable<KeyValuePair<string, object?>>)items).GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
     }
 
     private sealed class Response

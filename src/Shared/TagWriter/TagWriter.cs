@@ -190,44 +190,36 @@ internal abstract class TagWriter<TTagState, TArrayState>
         // See https://github.com/open-telemetry/opentelemetry-specification/blob/v1.62.0/specification/common/README.md#mapstring-anyvalue;
         // exported maps must only contain unique keys. Keys are compared case-sensitively and, as when setting an attribute that already
         // exists, the last value for a key wins. The key keeps the position at which it first appeared.
-        if (kvList is Dictionary<string, object?> { Comparer: var comparer } dictionary &&
-            (comparer == EqualityComparer<string>.Default ||
-             comparer == StringComparer.Ordinal ||
-             comparer == StringComparer.OrdinalIgnoreCase))
-        {
-            // The keys of the dictionary are already unique when compared ordinally. Other comparers
-            // (e.g. ReferenceEqualityComparer) can allow keys containing the same text, so are not trusted.
-            result = dictionary;
-            return dictionary.Count <= maxEntries;
-        }
-
-        if (kvList is ICollection<KeyValuePair<string, object?>> { Count: var count } && count > maxEntries)
-        {
-            result = kvList;
-            return false;
-        }
-
-        // Collections can be enumerated again after a retry, so avoid caching a snapshot of them.
-        if (kvList is ICollection<KeyValuePair<string, object?>> ||
-            source.GetType().IsValueType ||
-            source is ICollection)
-        {
-            if (TryDeduplicateEntries(kvList, maxEntries, out var deduplicated))
-            {
-                result = deduplicated;
-                return true;
-            }
-
-            result = kvList;
-            return false;
-        }
-
         if (!DeduplicatedKeysScope.TryGetSnapshot(source, out var snapshot))
         {
-            snapshot = TryDeduplicateEntries(kvList, maxEntries, out var deduplicated)
-                ? new DeduplicatedKeysSnapshot(deduplicated)
-                : DeduplicatedKeysSnapshot.TooMany;
-            DeduplicatedKeysScope.AddSnapshot(source, snapshot);
+            if (kvList is Dictionary<string, object?> { Comparer: var comparer } dictionary &&
+                (comparer == EqualityComparer<string>.Default ||
+                 comparer == StringComparer.Ordinal ||
+                 comparer == StringComparer.OrdinalIgnoreCase))
+            {
+                // The keys of the dictionary are already unique when compared ordinally. Other comparers
+                // (e.g. ReferenceEqualityComparer) can allow keys containing the same text, so are not trusted.
+                if (dictionary.Count > maxEntries)
+                {
+                    result = kvList;
+                    return false;
+                }
+
+                snapshot = new DeduplicatedKeysSnapshot(new List<KeyValuePair<string, object?>>(dictionary));
+            }
+            else if (kvList is ICollection<KeyValuePair<string, object?>> { Count: var count } && count > maxEntries)
+            {
+                result = kvList;
+                return false;
+            }
+            else
+            {
+                snapshot = TryDeduplicateEntries(kvList, maxEntries, out var deduplicated)
+                    ? new DeduplicatedKeysSnapshot(deduplicated)
+                    : DeduplicatedKeysSnapshot.TooMany;
+            }
+
+            DeduplicatedKeysScope.TryAddSnapshot(source, snapshot);
         }
 
         if (snapshot.Entries != null && snapshot.Entries.Count <= maxEntries)

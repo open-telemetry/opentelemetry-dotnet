@@ -81,8 +81,8 @@ public class ProtobufOtlpSerializerDirtyLengthTests
             .AddInMemoryExporter(exportedMetrics)
             .Build();
 
-        using var meter = new Meter(new MeterOptions(meterName) { Tags = [new("key", ThrowAfterLongEntry())] });
-        meter.CreateCounter<long>("counter").Add(1);
+        using var meter = new Meter(meterName);
+        meter.CreateCounter<long>("counter").Add(1, new KeyValuePair<string, object?>("key", ThrowAfterLongEntry()));
 
         Assert.True(meterProvider.ForceFlush());
 
@@ -97,25 +97,14 @@ public class ProtobufOtlpSerializerDirtyLengthTests
         Assert.True(dirtyLength > writePosition, $"{dirtyLength} <= {writePosition}");
     }
 
-    private static Dictionary<string, object?> ThrowAfterLongEntry()
+    private static Dictionary<string, object?> ThrowAfterLongEntry() => new()
     {
-        var entries = new Dictionary<string, object?>
-        {
-            ["inner"] = new string('v', 1024),
-        };
+        ["inner"] = new string('v', 1024),
+        ["dropped"] = new ThrowingValue(),
+    };
 
-        // Mutating the dictionary while it is being written invalidates the enumerator
-        // after the long entry has been serialized, forcing a rollback past the payload.
-        entries["mutate"] = new MutatingValue(entries);
-        return entries;
-    }
-
-    private sealed class MutatingValue(Dictionary<string, object?> entries)
+    private sealed class ThrowingValue
     {
-        public override string ToString()
-        {
-            entries["extra"] = 1;
-            return "mutated";
-        }
+        public override string ToString() => throw new InvalidOperationException("simulated failure");
     }
 }
