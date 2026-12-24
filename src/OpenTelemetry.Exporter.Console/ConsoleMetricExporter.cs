@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text;
+using OpenTelemetry.Internal;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 
@@ -17,6 +18,8 @@ public class ConsoleMetricExporter : ConsoleExporter<Metric>
 
     public override ExportResult Export(in Batch<Metric> batch)
     {
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
         // Print Resource information once at the beginning of the batch
         var resource = this.ParentProvider.GetResource();
         if (resource != Resource.Empty)

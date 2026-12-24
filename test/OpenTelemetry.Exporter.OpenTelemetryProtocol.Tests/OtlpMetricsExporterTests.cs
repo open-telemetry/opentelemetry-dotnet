@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Buffers.Binary;
+using System.Collections;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Diagnostics.Tracing;
@@ -21,6 +22,7 @@ using OpenTelemetry.Resources;
 using OpenTelemetry.Tests;
 using OpenTelemetry.Trace;
 using OtlpCollector = OpenTelemetry.Proto.Collector.Metrics.V1;
+using OtlpCommon = OpenTelemetry.Proto.Common.V1;
 using OtlpMetrics = OpenTelemetry.Proto.Metrics.V1;
 
 namespace OpenTelemetry.Exporter.OpenTelemetryProtocol.Tests;
@@ -1079,6 +1081,41 @@ public sealed class OtlpMetricsExporterTests : IDisposable
         }
     }
 
+    [Fact]
+    public void Export_BatchSplitAcrossRequestsSerializesSingleUseMeterTagInEveryRequest()
+    {
+        const int Cardinality = 50_000;
+
+        var singleUseMeterTag = new SingleUseKvList(new KeyValuePair<string, object?>("key", "value"));
+        var batch = GenerateHighCardinalityMetricBatch(Cardinality, [new("map", singleUseMeterTag)]);
+        var exportClient = new RecordingExportClient();
+        var exporterOptions = new OtlpExporterOptions
+        {
+            Protocol = OtlpExportProtocol.HttpProtobuf,
+            MaxRequestSizeBytes = OtlpExporterOptions.MinimumMaxRequestSizeBytes,
+        };
+
+        using var transmissionHandler = new OtlpExporterTransmissionHandler(exportClient, exporterOptions.TimeoutMilliseconds);
+        using var exporter = new OtlpMetricExporter(exporterOptions, new ExperimentalOptions(), transmissionHandler);
+
+        Assert.Equal(ExportResult.Success, exporter.Export(batch));
+
+        Assert.True(
+            exportClient.Requests.Count > 1,
+            $"Expected the batch to be exported as more than one request but was {exportClient.Requests.Count}.");
+
+        foreach (var request in exportClient.Requests)
+        {
+            var scope = Assert.Single(Assert.Single(ParseRequest(request, exporterOptions.Protocol).ResourceMetrics).ScopeMetrics).Scope;
+            var attribute = Assert.Single(scope.Attributes, static attribute => attribute.Key == "map");
+            Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, attribute.Value.ValueCase);
+
+            var value = Assert.Single(attribute.Value.KvlistValue.Values);
+            Assert.Equal("key", value.Key);
+            Assert.Equal("value", value.Value.StringValue);
+        }
+    }
+
     [Theory]
 #pragma warning disable CS0618 // Suppressing gRPC obsolete warning
     [InlineData(OtlpExportProtocol.Grpc, false)]
@@ -1735,7 +1772,9 @@ public sealed class OtlpMetricsExporterTests : IDisposable
     }
 #pragma warning restore CS0618 // Suppressing gRPC obsolete warning
 
-    private static Batch<Metric> GenerateHighCardinalityMetricBatch(int cardinality)
+    private static Batch<Metric> GenerateHighCardinalityMetricBatch(
+        int cardinality,
+        IEnumerable<KeyValuePair<string, object?>>? meterTags = null)
         => GenerateMetricBatch(
             counter =>
             {
@@ -1744,16 +1783,22 @@ public sealed class OtlpMetricsExporterTests : IDisposable
                     counter.Add(1, new KeyValuePair<string, object?>("tag", $"value-{i}"));
                 }
             },
-            cardinality + 10);
+            cardinality + 10,
+            meterTags);
 
-    private static Batch<Metric> GenerateMetricBatch(Action<Counter<long>> record, int cardinalityLimit = 2000)
+    private static Batch<Metric> GenerateMetricBatch(
+        Action<Counter<long>> record,
+        int cardinalityLimit = 2000,
+        IEnumerable<KeyValuePair<string, object?>>? meterTags = null)
     {
         var exported = new List<Metric>();
         var meterName = $"{nameof(GenerateMetricBatch)}.{Guid.NewGuid():N}";
 
         int count;
 
-        using (var meter = new Meter(meterName))
+        using (var meter = meterTags is null
+            ? new Meter(meterName)
+            : new Meter(new MeterOptions(meterName) { Tags = meterTags }))
         using (var meterProvider = Sdk.CreateMeterProviderBuilder()
             .AddMeter(meterName)
             .AddView("*", new MetricStreamConfiguration { CardinalityLimit = cardinalityLimit })
@@ -1973,5 +2018,23 @@ public sealed class OtlpMetricsExporterTests : IDisposable
             Thread.Sleep(delay);
             return base.Export(metrics);
         }
+    }
+
+    private sealed class SingleUseKvList(params KeyValuePair<string, object?>[] items) : IEnumerable<KeyValuePair<string, object?>>
+    {
+        private bool enumerated;
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            if (this.enumerated)
+            {
+                return Enumerable.Empty<KeyValuePair<string, object?>>().GetEnumerator();
+            }
+
+            this.enumerated = true;
+            return ((IEnumerable<KeyValuePair<string, object?>>)items).GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
     }
 }

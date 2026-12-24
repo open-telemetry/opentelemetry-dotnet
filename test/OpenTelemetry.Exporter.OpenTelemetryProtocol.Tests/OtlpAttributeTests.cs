@@ -734,16 +734,10 @@ public class OtlpAttributeTests
     {
         var state = new ProtobufOtlpTagWriter.OtlpTagWriterState { Buffer = new byte[1024] };
 
-        Assert.False(ProtobufOtlpTagWriter.WriteKeyValue(ref state, ProtobufOtlpTraceFieldNumberConstants.Span_Attributes, "key", ThrowAfterLongEntry()));
+        Assert.False(ProtobufOtlpTagWriter.WriteKeyValue(ref state, ProtobufOtlpTraceFieldNumberConstants.Span_Attributes, "key", new Utf8ValueThatFillsBufferAndThrows()));
 
         Assert.Equal(0, state.WritePosition);
         Assert.True(state.DirtyLength >= 100);
-
-        static IEnumerable<KeyValuePair<string, object?>> ThrowAfterLongEntry()
-        {
-            yield return new("inner", new string('v', 100));
-            throw new InvalidOperationException("Nope.");
-        }
     }
 
     [Fact]

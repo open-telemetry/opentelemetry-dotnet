@@ -94,7 +94,7 @@ internal sealed class ConsoleTagWriter : JsonStringArrayTagWriter<ConsoleTagWrit
         return true;
     }
 
-    protected override void WriteKvListTag(ref ConsoleTag state, string key, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength)
+    protected override void WriteKvListTag(ref ConsoleTag state, string key, object source, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength)
     {
         using var stream = new MemoryStream();
         using var writer = new Utf8JsonWriter(stream);

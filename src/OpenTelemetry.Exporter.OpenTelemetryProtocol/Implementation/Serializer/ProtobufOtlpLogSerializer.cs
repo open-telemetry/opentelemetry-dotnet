@@ -111,6 +111,8 @@ internal static class ProtobufOtlpLogSerializer
         ref int dirtyLength,
         int maxBufferSize = ProtobufSerializer.MaxBufferSize)
     {
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
         while (true)
         {
             var entryWritePosition = writePosition;
