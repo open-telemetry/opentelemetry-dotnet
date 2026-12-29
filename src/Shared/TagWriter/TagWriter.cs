@@ -192,6 +192,12 @@ internal abstract class TagWriter<TTagState, TArrayState>
         // exists, the last value for a key wins. The key keeps the position at which it first appeared.
         if (!DeduplicatedKeysScope.TryGetSnapshot(source, out var snapshot))
         {
+            if (!DeduplicatedKeysScope.CanAddSnapshot)
+            {
+                result = kvList;
+                return false;
+            }
+
             if (kvList is Dictionary<string, object?> { Comparer: var comparer } dictionary &&
                 (comparer == EqualityComparer<string>.Default ||
                  comparer == StringComparer.Ordinal ||
@@ -219,7 +225,11 @@ internal abstract class TagWriter<TTagState, TArrayState>
                     : DeduplicatedKeysSnapshot.TooMany;
             }
 
-            DeduplicatedKeysScope.TryAddSnapshot(source, snapshot);
+            if (!DeduplicatedKeysScope.TryAddSnapshot(source, snapshot))
+            {
+                result = kvList;
+                return false;
+            }
         }
 
         if (snapshot.Entries != null && snapshot.Entries.Count <= maxEntries)

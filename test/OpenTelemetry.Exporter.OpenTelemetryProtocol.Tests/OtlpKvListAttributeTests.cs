@@ -1059,6 +1059,56 @@ public sealed class OtlpKvListAttributeTests : IDisposable
         }
     }
 
+    [Fact]
+    public void KvListInsideArrayTruncatesWhenSnapshotSourceBudgetIsExhausted()
+    {
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
+        for (var i = 0; i < DeduplicatedKeysScope.MaxSnapshotSources; i++)
+        {
+            var cachedMap = new Dictionary<string, object?>
+            {
+                ["id"] = (long)i,
+            };
+            var cachedKvp = new KeyValuePair<string, object?>("map", cachedMap);
+            Assert.True(TryTransformTag(cachedKvp, out _));
+        }
+
+        var singleUseKvList = new SingleUseKvList(
+            new("id", 42L),
+            new("name", "test"));
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { singleUseKvList, singleUseKvList });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal("items", attribute.Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.StringValue, attribute.Value.ValueCase);
+        Assert.Equal("TRUNCATED", attribute.Value.StringValue);
+    }
+
+    [Fact]
+    public void KvListInsideArrayTruncatesWhenSnapshotEntryBudgetIsExhausted()
+    {
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
+        var retainedEntries = new List<KeyValuePair<string, object?>>(DeduplicatedKeysScope.MaxSnapshotEntries);
+        for (var i = 0; i < DeduplicatedKeysScope.MaxSnapshotEntries; i++)
+        {
+            retainedEntries.Add(new("key", null));
+        }
+
+        Assert.True(DeduplicatedKeysScope.TryAddSnapshot(new object(), new DeduplicatedKeysSnapshot(retainedEntries)));
+
+        var singleUseKvList = new SingleUseKvList(
+            new("id", 42L),
+            new("name", "test"));
+        var kvp = new KeyValuePair<string, object?>("items", new object[] { singleUseKvList, singleUseKvList });
+
+        Assert.True(TryTransformTag(kvp, out var attribute));
+        Assert.Equal("items", attribute.Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.StringValue, attribute.Value.ValueCase);
+        Assert.Equal("TRUNCATED", attribute.Value.StringValue);
+    }
+
 #pragma warning disable CA1814 // Prefer jagged arrays over multidimensional
     [Fact]
     public void MultidimensionalArrayAttributeFallsBackToTruncated()

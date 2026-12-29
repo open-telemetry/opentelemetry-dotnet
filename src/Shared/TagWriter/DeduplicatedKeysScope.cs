@@ -9,8 +9,8 @@ internal readonly struct DeduplicatedKeysScope : IDisposable
 {
     // Snapshots retain map entries for retries and repeated references. Bound both their number
     // and entries per operation so many distinct large maps cannot retain unbounded memory.
-    private const int MaxSnapshotSources = 4096;
-    private const int MaxSnapshotEntries = 1 << 20;
+    internal const int MaxSnapshotSources = 4096;
+    internal const int MaxSnapshotEntries = 1 << 20;
 
     [ThreadStatic]
     private static Dictionary<object, DeduplicatedKeysSnapshot>? snapshots;
@@ -30,6 +30,8 @@ internal readonly struct DeduplicatedKeysScope : IDisposable
     {
         this.owner = owner;
     }
+
+    public static bool CanAddSnapshot => snapshotSourceCount < MaxSnapshotSources;
 
     public static DeduplicatedKeysScope BeginIfNone()
     {
@@ -59,14 +61,23 @@ internal readonly struct DeduplicatedKeysScope : IDisposable
 
     public static bool TryAddSnapshot(object source, DeduplicatedKeysSnapshot snapshot)
     {
-        var entryCount = snapshot.Entries?.Count ?? 0;
-        if (snapshotSourceCount >= MaxSnapshotSources ||
-            entryCount > MaxSnapshotEntries - snapshotEntryCount)
+        if (snapshotSourceCount >= MaxSnapshotSources)
         {
             return false;
         }
 
         snapshots ??= new(SourceReferenceComparer.Instance);
+
+        var entryCount = snapshot.Entries?.Count ?? 0;
+        if (entryCount > MaxSnapshotEntries - snapshotEntryCount)
+        {
+            // Remember the rejected source without retaining its entries so retries and
+            // repeated references fail deterministically instead of re-enumerating it.
+            snapshots[source] = DeduplicatedKeysSnapshot.TooMany;
+            snapshotSourceCount++;
+            return false;
+        }
+
         snapshots[source] = snapshot;
         snapshotSourceCount++;
         snapshotEntryCount += entryCount;
