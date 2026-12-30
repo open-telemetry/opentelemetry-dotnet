@@ -57,7 +57,7 @@ internal readonly record struct FilePath
 
         // Resolve relative paths against AppContext.BaseDirectory, not Environment.CurrentDirectory:
         // under IIS in-process hosting CurrentDirectory is the worker-process directory, not the app directory.
-        // The two-arg Path.GetFullPath(path, basePath) overload is unavailable on netstandard2.0/net462, so we combine manually.
+        // The two-arg Path.GetFullPath(path, basePath) overload is unavailable on netstandard2.0/net47, so we combine manually.
         // IsPathRooted is not sufficient on Windows: root-relative (\otel.yaml) and drive-relative (C:otel.yaml)
         // paths return true but are not fully qualified, so they would resolve against ambient process state
         // (current drive / current directory on that drive). Use IsPathFullyQualified on modern .NET and a

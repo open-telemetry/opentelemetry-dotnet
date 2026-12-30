@@ -263,7 +263,7 @@ internal static class SelfDiagnosticsPreamble
         try
         {
 #if NETFRAMEWORK
-            // .NET Framework is Windows-only; RuntimeInformation is unavailable on net462.
+            // .NET Framework is Windows-only; RuntimeInformation is unavailable on net47.
             const bool isWindows = true;
 #else
             var isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);

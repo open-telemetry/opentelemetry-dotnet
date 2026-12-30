@@ -118,7 +118,7 @@ comments as claims to verify, not facts.
    catch style, formatting, and non-ASCII/whitespace issues; don't repeat what
    CI enforces.
 2. Consider collateral damage: for every changed path, check other callers,
-   other TFMs (especially `net462`/`netstandard2.0` `#else` branches), and
+   other TFMs (especially `net47`/`netstandard2.0` `#else` branches), and
    other signals (traces/metrics/logs) that share the touched code.
 3. Be specific: cite the file/line, the exact rule from
    `AGENTS.md`/`REVIEW.md` it violates, and how you verified the concern is
