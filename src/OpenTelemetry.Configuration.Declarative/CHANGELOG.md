@@ -103,3 +103,14 @@ Notes](../../RELEASENOTES.md).
   and logs a warning. `composite_list: none` turns OpenTelemetry's propagation
   off.
   ([#8247](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8247))
+
+* Adds the `dotnet/development.self_diagnostics` section, which turns on the
+  SDK's self-diagnostics outputs (standard output, standard error and rolling
+  log files) and sets the log file size limit, retention and environment
+  snapshot. The
+  `OTEL_DOTNET_SELF_DIAGNOSTICS_SINKS`,
+  `OTEL_DOTNET_SELF_DIAGNOSTICS_LOG_DIRECTORY` and
+  `OTEL_DOTNET_SELF_DIAGNOSTICS_ENV_VARS` environment variables and the
+  `OpenTelemetry:SelfDiagnostics` configuration section from earlier sources
+  are ignored when a configuration file is used.
+  ([#8235](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8235))

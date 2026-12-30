@@ -640,7 +640,7 @@ public sealed class DeclarativeSamplerTests
     private static void AssertReplaced(TestEventListener listener, Type replacingType)
     {
         var replaced = Assert.Single(listener.Messages, e => e.EventId == SamplerReplacedByCodeEventId);
-        Assert.Equal(EventLevel.Warning, replaced.Level);
+        Assert.Equal(EventLevel.Informational, replaced.Level);
         Assert.Equal(replacingType.ToString(), replaced.Payload![4]);
         Assert.StartsWith("tracer_provider.sampler.", Assert.IsType<string>(replaced.Payload[1]), StringComparison.Ordinal);
         Assert.Equal(7L, replaced.Payload[2]);

@@ -138,19 +138,25 @@ internal static class SchemaPropertyNameValidator
 
                 switch (node.AdditionalProperties)
                 {
-                    case AdditionalPropertiesKind.Allowed:
-                        if (path.Length == 0)
-                        {
-                            this.Retained.Add(new(childPath, UndefinedPropertyKind.Root));
-                        }
-
+                    case AdditionalPropertiesKind.Allowed when path.Length == 0 && key == YamlKeys.Development.DotNet:
+                        this.RetainDotNetSiblings(value, childPath);
                         break;
+
+                    case AdditionalPropertiesKind.Allowed when path.Length == 0:
+                        this.Retained.Add(new(childPath, UndefinedPropertyKind.Root));
+                        break;
+
+                    case AdditionalPropertiesKind.Allowed:
+                        break;
+
                     case AdditionalPropertiesKind.Forbidden:
                         this.Undefined(mapping, key, childPath, childStability);
                         break;
+
                     case AdditionalPropertiesKind.Schema:
                         this.VisitValue(value, node.AdditionalPropertiesSchema!, childStability, childPath);
                         break;
+
                     default:
                         throw new InvalidOperationException(
                             $"Unhandled {nameof(AdditionalPropertiesKind)}: {node.AdditionalProperties}.");
@@ -182,6 +188,28 @@ internal static class SchemaPropertyNameValidator
             }
 
             throw new DeclarativeConfigurationException(message);
+        }
+
+        // The .NET root key is interpreted by this package, but only its self_diagnostics child is
+        // known. Other children are retained as experimental, so a document written for a newer
+        // package still loads.
+        private void RetainDotNetSiblings(ConfigValue value, string path)
+        {
+            if (value.Kind != ConfigValueKind.Mapping)
+            {
+                return;
+            }
+
+            var mapping = value.AsMapping();
+            var keys = mapping.Keys
+                .Where(key => key != YamlKeys.SelfDiagnostics)
+                .OrderBy(key => mapping.GetKeyPosition(key).Line)
+                .ThenBy(key => mapping.GetKeyPosition(key).Column);
+
+            foreach (var key in keys)
+            {
+                this.Retained.Add(new(Child(path, key), UndefinedPropertyKind.Experimental));
+            }
         }
 
         private void Undefined(ConfigProperties mapping, string key, string path, SchemaStability stability)

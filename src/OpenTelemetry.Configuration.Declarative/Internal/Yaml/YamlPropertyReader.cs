@@ -60,7 +60,7 @@ internal sealed class YamlPropertyReader(YamlParseContext context)
         var resolved = context.ResolveScalar(scalar);
         if (resolved.Kind == YamlScalarKind.Null)
         {
-            return ModelProperty<bool>.Null;
+            return ModelProperty<bool>.PresentNull;
         }
 
         if (resolved.Kind != YamlScalarKind.Boolean ||
@@ -91,7 +91,7 @@ internal sealed class YamlPropertyReader(YamlParseContext context)
         var resolved = context.ResolveScalar(RequireScalar(valueNode, key));
         if (resolved.Kind == YamlScalarKind.Null)
         {
-            return ModelProperty<string>.Null;
+            return ModelProperty<string>.PresentNull;
         }
 
         if (resolved.Kind != YamlScalarKind.String)

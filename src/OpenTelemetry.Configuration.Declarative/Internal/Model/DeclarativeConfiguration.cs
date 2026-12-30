@@ -33,4 +33,9 @@ internal sealed record DeclarativeConfiguration(string FileFormat)
     /// Gets the <c>resource</c> section.
     /// </summary>
     public ModelProperty<ResourceConfiguration> Resource { get; init; }
+
+    /// <summary>
+    /// Gets the .NET <c>dotnet/development.self_diagnostics</c> section.
+    /// </summary>
+    public ModelProperty<SelfDiagnosticsSection> SelfDiagnostics { get; init; }
 }

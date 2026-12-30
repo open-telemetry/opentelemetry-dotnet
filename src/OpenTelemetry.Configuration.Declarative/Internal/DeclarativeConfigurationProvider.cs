@@ -66,8 +66,9 @@ internal sealed class DeclarativeConfigurationProvider(DeclarativeConfigurationD
     /// <inheritdoc/>
     public override IEnumerable<string> GetChildKeys(IEnumerable<string> earlierKeys, string? parentPath)
     {
-        // Hide earlier sources' in-scope keys from enumeration. The document's own keys are
-        // added by the base implementation.
+        // Hide earlier sources' in-scope keys from enumeration. Each child is checked by its full
+        // path, because an owned section can sit below a parent that is not owned. The document's
+        // own keys are added by the base implementation.
         if (parentPath is null)
         {
             earlierKeys = earlierKeys.Where(key => !StrictModeKeyScope.IsInScope(key));

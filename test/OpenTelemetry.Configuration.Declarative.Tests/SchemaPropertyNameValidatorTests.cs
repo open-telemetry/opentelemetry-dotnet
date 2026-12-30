@@ -594,6 +594,81 @@ public sealed class SchemaPropertyNameValidatorTests
     }
 
     [Fact]
+    public void Read_DotNetRootKey_IsNotReportedAsUninterpreted()
+    {
+        const string yaml = """
+            file_format: "1.2"
+            dotnet/development:
+              self_diagnostics:
+                stdout: true
+            my_vendor: 1
+            """;
+
+        using var listener = CreateListener();
+
+        _ = Read(yaml);
+
+        var evt = Assert.Single(Events(listener, UndefinedRootPropertyEventId));
+        Assert.Equal("my_vendor", evt.Payload![0]);
+        Assert.Empty(Events(listener, UndefinedPropertyRetainedEventId));
+    }
+
+    [Fact]
+    public void Read_UnknownSiblingOfSelfDiagnostics_IsRetainedAsExperimental()
+    {
+        const string yaml = """
+            file_format: "1.2"
+            dotnet/development:
+              future_setting:
+                x: 1
+              self_diagnostics:
+                stdout: true
+            """;
+
+        using var listener = CreateListener();
+
+        var document = Read(yaml);
+
+        AssertRetained(listener, "dotnet/development.future_setting", "1.2", SchemaPropertyNameValidator.ExperimentalReason);
+        Assert.Empty(Events(listener, UndefinedRootPropertyEventId));
+        Assert.Equal(ConfigValueOutcome.Present, document.Properties.GetMapping("dotnet/development").Value!.GetMapping("future_setting").Outcome);
+    }
+
+    [Theory]
+    [InlineData("dotnet/development:")]
+    [InlineData("dotnet/development: {}")]
+    public void Read_DotNetRootKeyWithoutChildren_WritesNoEvents(string line)
+    {
+        using var listener = CreateListener();
+
+        _ = Read($"file_format: \"1.2\"\n{line}\n");
+
+        Assert.Empty(Events(listener, UndefinedRootPropertyEventId));
+        Assert.Empty(Events(listener, UndefinedPropertyRetainedEventId));
+    }
+
+    [Fact]
+    public void Validate_SiblingsOfSelfDiagnostics_AreRetainedInDocumentOrder()
+    {
+        const string yaml = """
+            file_format: "1.2"
+            dotnet/development:
+              b_setting: 1
+              self_diagnostics: {}
+              a_setting: 2
+            """;
+
+        var document = Read(yaml);
+
+        var retained = SchemaPropertyNameValidator.Validate(document.Properties, CurrentFormat);
+
+        Assert.Equal(
+            ["dotnet/development.b_setting", "dotnet/development.a_setting"],
+            retained.Select(property => property.Path));
+        Assert.All(retained, property => Assert.Equal(UndefinedPropertyKind.Experimental, property.Kind));
+    }
+
+    [Fact]
     public void Read_ExtensionKeysWhereTheSchemaPermitsThem_LoadWithoutEvents()
     {
         const string yaml = """

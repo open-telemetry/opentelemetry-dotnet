@@ -105,7 +105,12 @@ internal static class DeclarativeConfigurationReader
 
         var undefinedProperties = SchemaPropertyNameValidator.Validate(properties, fileFormat);
 
-        var config = new DeclarativeConfigurationParser(context).Parse(root, fileFormat.Value);
+        // The self-diagnostics section is a .NET-specific extension outside the schema model the parser
+        // reads, so it is bound separately from the converted properties and overlaid on the result.
+        var config = new DeclarativeConfigurationParser(context).Parse(root, fileFormat.Value) with
+        {
+            SelfDiagnostics = SelfDiagnosticsSectionBinder.Bind(properties),
+        };
 
         // Reported only once the document is accepted, because the events state that the property
         // was retained. A rejected document retained nothing.

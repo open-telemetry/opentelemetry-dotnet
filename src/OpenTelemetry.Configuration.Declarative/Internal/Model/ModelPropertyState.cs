@@ -8,7 +8,7 @@ namespace OpenTelemetry.Configuration.Declarative;
 /// </summary>
 /// <remarks>
 /// The OpenTelemetry configuration specification requires differentiating a <c>ModelProperty&lt;T&gt;</c> that is
-/// <see cref="Absent"/> (the key did not appear in the document) from one that is <see cref="Null"/>
+/// <see cref="Absent"/> (the key did not appear in the document) from one that is <see cref="PresentNull"/>
 /// (the key appeared with a null value). Those two states drive different behaviour at Create time
 /// (the schema's <c>defaultBehavior</c> versus <c>nullBehavior</c>), so they must be tracked
 /// distinctly rather than collapsed into a single "no value" state.
@@ -23,7 +23,7 @@ internal enum ModelPropertyState
     /// <summary>
     /// The key appeared but selects null behavior (YAML null, empty plain scalar, or unusable value).
     /// </summary>
-    Null,
+    PresentNull,
 
     /// <summary>
     /// The key appeared with a value.

@@ -6,8 +6,6 @@ using Microsoft.Extensions.Configuration.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
-using OpenTelemetry.Logs;
-using OpenTelemetry.Metrics;
 using OpenTelemetry.SelfDiagnostics;
 using OpenTelemetry.Tests;
 using OpenTelemetry.Trace;
@@ -222,14 +220,13 @@ public sealed class DeclarativeLogLevelTests
             Assert.Equal(expected, monitor.CurrentValue.MinimumLevel);
 
             // The declarative source is read-only, so change the in-memory source directly and reload.
+            using var changed = new ManualResetEventSlim();
+            using var subscription = monitor.OnChange(_ => changed.Set());
             var memory = root.Providers.OfType<MemoryConfigurationProvider>().Single(p => p.TryGet("OpenTelemetry:SelfDiagnostics:MinimumLevel", out _));
             memory.Set("OpenTelemetry:SelfDiagnostics:MinimumLevel", "Trace");
-            memory.Set("OpenTelemetry:SelfDiagnostics:FileSizeLimitKilobytes", "123");
             root.Reload();
 
-            Assert.True(
-                SpinWait.SpinUntil(() => monitor.CurrentValue.FileSizeLimitKilobytes == 123, TimeSpan.FromSeconds(10)),
-                "The options were not rebuilt after the configuration changed.");
+            Assert.True(changed.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken), "The options were not rebuilt after the configuration changed.");
             Assert.Equal(expected, monitor.CurrentValue.MinimumLevel);
         }
     }
@@ -273,7 +270,7 @@ public sealed class DeclarativeLogLevelTests
         // The accessor caches the failure, so this is the same exception the pipeline already surfaced.
         Assert.Throws<DeclarativeConfigurationException>(accessor.GetDocument);
 
-        new DocumentLogLevelConfigureOptions(accessor).Configure(options);
+        new DocumentSelfDiagnosticsConfigureOptions(accessor).Configure(options);
 
         Assert.Equal(LogLevel.Error, options.MinimumLevel);
     }
@@ -285,7 +282,7 @@ public sealed class DeclarativeLogLevelTests
         var accessor = new DeclarativeConfigurationDocumentAccessor(new FilePath(yamlFile.Path));
         var options = new SelfDiagnosticsOptions { MinimumLevel = LogLevel.Error };
 
-        new DocumentLogLevelConfigureOptions(accessor).Configure(options);
+        new DocumentSelfDiagnosticsConfigureOptions(accessor).Configure(options);
 
         Assert.Equal(LogLevel.Error, options.MinimumLevel);
     }
@@ -294,8 +291,7 @@ public sealed class DeclarativeLogLevelTests
         string yamlPath,
         Action<IServiceCollection>? before = null,
         Action<IServiceCollection>? after = null,
-        IDictionary<string, string?>? configuration = null,
-        bool allSignals = false)
+        IDictionary<string, string?>? configuration = null)
     {
         var builder = Host.CreateApplicationBuilder();
         if (configuration is not null)
@@ -305,21 +301,12 @@ public sealed class DeclarativeLogLevelTests
 
         before?.Invoke(builder.Services);
 
-        var otel = builder.AddOpenTelemetry().UseDeclarativeConfiguration(yamlPath).WithTracing();
-        if (allSignals)
-        {
-            otel.WithMetrics().WithLogging();
-        }
+        builder.AddOpenTelemetry().UseDeclarativeConfiguration(yamlPath).WithTracing();
 
         after?.Invoke(builder.Services);
 
         var host = builder.Build();
         _ = host.Services.GetRequiredService<TracerProvider>();
-        if (allSignals)
-        {
-            _ = host.Services.GetRequiredService<MeterProvider>();
-            _ = host.Services.GetRequiredService<LoggerProvider>();
-        }
 
         return host;
     }

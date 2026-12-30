@@ -62,7 +62,7 @@ internal static class SeverityNumberParser
         var lower = text.ToLowerInvariant();
 #pragma warning restore CA1308
         return !string.Equals(lower, text, StringComparison.Ordinal) && Severities.ContainsKey(lower)
-            ? $"Values are lowercase: did you mean '{lower}'? If the value comes from ${{OTEL_LOG_LEVEL}}, set that variable in lowercase. "
+            ? $"Values are lowercase: did you mean '{lower}'? If the value comes from ${{{OtelEnvironmentVariables.LogLevel}}}, set that variable in lowercase. "
             : string.Empty;
     }
 
