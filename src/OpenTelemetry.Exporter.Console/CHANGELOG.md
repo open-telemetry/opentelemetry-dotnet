@@ -10,6 +10,11 @@ Notes](../../RELEASENOTES.md).
   `OpenTelemetry:Exporters:Console` configuration section.
   ([#7880](https://github.com/open-telemetry/opentelemetry-dotnet/pull/7880))
 
+* Key/value lists repeated inside array-valued attributes are now serialized for
+  each occurrence, and a key/value list that fails to enumerate falls back to a
+  string without dropping its sibling array elements.
+  ([#8267](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8267))
+
 ## 1.22.0
 
 Released 2026-Dec-14

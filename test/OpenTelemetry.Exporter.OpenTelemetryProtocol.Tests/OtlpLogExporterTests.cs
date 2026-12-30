@@ -449,6 +449,55 @@ public class OtlpLogExporterTests
         Assert.Equal("value", TryGetAttribute(otlpLogRecord, "key")?.Value.StringValue);
     }
 
+    [Fact]
+    public void KvListInsideArrayAttributeIsSerializedAsKvList()
+    {
+        var logRecords = new List<LogRecord>();
+        using var loggerFactory = LoggerFactory.Create(builder =>
+        {
+            builder.UseOpenTelemetry(
+                logging => logging.AddInMemoryExporter(logRecords),
+                options => options.ParseStateValues = true);
+        });
+
+        var logger = loggerFactory.CreateLogger("OtlpLogExporterTests");
+        var item = new KeyValuePair<string, object?>[] { new("id", 42) };
+        var state = new List<KeyValuePair<string, object?>>
+        {
+            new("Single", item),
+            new("Items", new object[] { item }),
+        };
+        logger.Log(
+            LogLevel.Information,
+            default,
+            state,
+            null,
+            (s, _) => "message");
+
+        var logRecord = Assert.Single(logRecords);
+        var otlpLogRecord = ToOtlpLogs(DefaultSdkLimitOptions, new ExperimentalOptions(), logRecord);
+
+        Assert.NotNull(otlpLogRecord);
+
+        var single = TryGetAttribute(otlpLogRecord, "Single");
+        Assert.NotNull(single);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, single.Value.ValueCase);
+        var singleId = Assert.Single(single.Value.KvlistValue.Values);
+        Assert.Equal("id", singleId.Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.IntValue, singleId.Value.ValueCase);
+        Assert.Equal(42, singleId.Value.IntValue);
+
+        var items = TryGetAttribute(otlpLogRecord, "Items");
+        Assert.NotNull(items);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.ArrayValue, items.Value.ValueCase);
+        var arrayItem = Assert.Single(items.Value.ArrayValue.Values);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.KvlistValue, arrayItem.ValueCase);
+        var arrayId = Assert.Single(arrayItem.KvlistValue.Values);
+        Assert.Equal("id", arrayId.Key);
+        Assert.Equal(OtlpCommon.AnyValue.ValueOneofCase.IntValue, arrayId.Value.ValueCase);
+        Assert.Equal(42, arrayId.Value.IntValue);
+    }
+
     [Theory]
     [InlineData("true")]
     [InlineData("false")]

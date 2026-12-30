@@ -12,6 +12,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using OpenTelemetry.Internal;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 
@@ -176,6 +177,8 @@ internal abstract class TextFormatSerializer
         string? helpOverride,
         in TextFormatSerializerOptions options = default)
     {
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
         var metricStart = cursor;
         var seriesMark = options.Series is { } series ? series.Mark() : default;
 

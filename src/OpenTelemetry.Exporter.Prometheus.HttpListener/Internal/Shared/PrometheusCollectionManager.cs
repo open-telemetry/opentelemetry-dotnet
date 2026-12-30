@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using OpenTelemetry.Exporter.Prometheus.Serialization;
+using OpenTelemetry.Internal;
 using OpenTelemetry.Metrics;
 
 namespace OpenTelemetry.Exporter.Prometheus;
@@ -660,6 +661,10 @@ internal sealed class PrometheusCollectionManager
         var protocols = collectionContext.FreezeProtocols();
         HashSet<PrometheusProtocol>? successfulProtocols = null;
 
+        // One collection writes the same metric batch for every registered protocol, so keep
+        // label snapshots across the whole protocol loop.
+        using var deduplicatedKeysScope = DeduplicatedKeysScope.BeginIfNone();
+
         foreach (var protocol in protocols)
         {
             var state = this.GetProtocolState(protocol);
@@ -679,6 +684,8 @@ internal sealed class PrometheusCollectionManager
 
     private bool TryWriteResponse(in PrometheusProtocol protocol, PrometheusProtocolState state, in Batch<Metric> metrics)
     {
+        using var scope = DeduplicatedKeysScope.BeginIfNone();
+
         try
         {
             var serializer = TextFormatSerializer.GetSerializer(protocol);

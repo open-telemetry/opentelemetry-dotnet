@@ -256,6 +256,25 @@ public class ConsoleKvListAttributeTests
     }
 
     [Fact]
+    public void NestedKvListSnapshotIsNotReusedAfterSourceChanges()
+    {
+        var entries = new List<KeyValuePair<string, object?>>
+        {
+            new("key", "first"),
+        };
+        IEnumerable<KeyValuePair<string, object?>> kvList = entries.Select(x => x);
+        var array = new object[] { kvList };
+
+        Assert.True(this.tagWriter.TryTransformTag("key", array, out var first));
+        Assert.Equal("""[{"key":"first"}]""", first.Value);
+
+        entries[0] = new("key", "second");
+
+        Assert.True(this.tagWriter.TryTransformTag("key", array, out var second));
+        Assert.Equal("""[{"key":"second"}]""", second.Value);
+    }
+
+    [Fact]
     public void KvListDepthIsNotCorruptedByAThrowingFallback()
     {
         // The value at the depth limit throws while it is being converted to a

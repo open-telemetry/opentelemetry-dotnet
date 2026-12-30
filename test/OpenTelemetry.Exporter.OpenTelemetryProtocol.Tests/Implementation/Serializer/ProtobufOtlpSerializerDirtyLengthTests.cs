@@ -81,8 +81,8 @@ public class ProtobufOtlpSerializerDirtyLengthTests
             .AddInMemoryExporter(exportedMetrics)
             .Build();
 
-        using var meter = new Meter(new MeterOptions(meterName) { Tags = [new("key", ThrowAfterLongEntry())] });
-        meter.CreateCounter<long>("counter").Add(1);
+        using var meter = new Meter(meterName);
+        meter.CreateCounter<long>("counter").Add(1, new KeyValuePair<string, object?>("key", ThrowAfterLongEntry()));
 
         Assert.True(meterProvider.ForceFlush());
 
@@ -97,9 +97,14 @@ public class ProtobufOtlpSerializerDirtyLengthTests
         Assert.True(dirtyLength > writePosition, $"{dirtyLength} <= {writePosition}");
     }
 
-    private static IEnumerable<KeyValuePair<string, object?>> ThrowAfterLongEntry()
+    private static Dictionary<string, object?> ThrowAfterLongEntry() => new()
     {
-        yield return new("inner", new string('v', 1024));
-        throw new InvalidOperationException("Nope.");
+        ["inner"] = new string('v', 1024),
+        ["dropped"] = new ThrowingValue(),
+    };
+
+    private sealed class ThrowingValue
+    {
+        public override string ToString() => throw new InvalidOperationException("simulated failure");
     }
 }

@@ -87,12 +87,13 @@ internal sealed class PrometheusAnyValueWriter : JsonStringArrayTagWriter<Promet
     protected override void WriteKvListTag(
         ref AnyValue state,
         string key,
+        object source,
         IEnumerable<KeyValuePair<string, object?>> kvList,
         int? tagValueMaxLength)
     {
         // Like an array, an oversized map is replaced with "TRUNCATED". The entries are bounded first so
         // that the keys of an unbounded map are not buffered in order to deduplicate them.
-        if (!TryDeduplicateKeys(kvList, GetMaxEntries(this.maxJsonLength), out var entries))
+        if (!TryDeduplicateKeys(kvList, source, GetMaxEntries(this.maxJsonLength), out var entries))
         {
             this.WriteTruncated(ref state, key, kvList);
             return;

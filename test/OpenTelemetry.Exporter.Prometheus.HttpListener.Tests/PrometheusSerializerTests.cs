@@ -2988,6 +2988,23 @@ public sealed partial class PrometheusSerializerTests
     }
 
     [Fact]
+    public void ToLabelValueStringScopesMapSnapshotToEachOperation()
+    {
+        var entries = new List<KeyValuePair<string, object?>>
+        {
+            new("a", 1),
+        };
+        IEnumerable<KeyValuePair<string, object?>> map = entries.Select(x => x);
+        var writer = new PrometheusAnyValueWriter(40);
+
+        Assert.Equal("""{"a":1}""", writer.ToLabelValueString("key", map));
+
+        entries[0] = new("a", 2);
+
+        Assert.Equal("""{"a":2}""", writer.ToLabelValueString("key", map));
+    }
+
+    [Fact]
     public void ToLabelValueStringTruncatesMapWithTooManyEntriesBeforeDeduplicatingThem()
     {
         var writer = new PrometheusAnyValueWriter(40);

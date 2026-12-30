@@ -319,7 +319,7 @@ public class JsonStringArrayTagWriterTests
 
         protected override bool TryWriteByteArrayTag(ref Tag state, string key, ReadOnlySpan<byte> value) => false;
 
-        protected override void WriteKvListTag(ref Tag state, string key, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength)
+        protected override void WriteKvListTag(ref Tag state, string key, object source, IEnumerable<KeyValuePair<string, object?>> kvList, int? tagValueMaxLength)
             => throw new NotImplementedException();
 
         public struct Tag
