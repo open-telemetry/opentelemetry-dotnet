@@ -27,6 +27,11 @@ Notes](../../RELEASENOTES.md).
   created instead.
   ([#8269](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8269))
 
+* Fixed `MeterProvider.ForceFlush()`, `MeterProvider.Shutdown()` and
+  `MetricReader.Collect()` returning `true` without exporting measurements
+  recorded before the call when another collection was already in progress.
+  ([#8264](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8264))
+
 ## 1.22.0
 
 Released 2026-Dec-14

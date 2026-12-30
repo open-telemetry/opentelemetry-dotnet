@@ -62,6 +62,7 @@ public abstract partial class MetricReader : IDisposable
     private Func<Type, AggregationTemporality> temporalityFunc = CumulativeTemporalityPreferenceFunc;
     private int suppressObservableInstrumentsCollection;
     private int shutdownCount;
+    private int failedCollectionCount;
     private TaskCompletionSource<bool>? collectionTcs;
     private BaseProvider? parentProvider;
 
@@ -114,16 +115,18 @@ public abstract partial class MetricReader : IDisposable
     /// </param>
     /// <returns>
     /// Returns <c>true</c> when metrics collection succeeded; otherwise,
-    /// <c>false</c>.
+    /// <c>false</c>. Also returns <c>false</c> if a collection which ran while
+    /// this call was waiting failed, because that collection may have taken
+    /// measurements recorded before the call.
     /// </returns>
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when the <c>timeoutMilliseconds</c> is smaller than -1.
     /// </exception>
     /// <remarks>
-    /// This function guarantees thread-safety. If multiple calls occurred
-    /// simultaneously, they might get folded and result in less calls to
-    /// the <c>OnCollect</c> callback for improved performance, as long as
-    /// the semantic can be preserved.
+    /// This function guarantees thread-safety. If a collection is already in
+    /// progress when this function is called, it waits for that collection to
+    /// complete and then runs a new one, so the result includes measurements
+    /// recorded before the call.
     /// </remarks>
     public bool Collect(int timeoutMilliseconds = Timeout.Infinite)
         => this.Collect(timeoutMilliseconds, collectObservableInstruments: true);
@@ -315,31 +318,67 @@ public abstract partial class MetricReader : IDisposable
     {
         Guard.ThrowIfInvalidTimeout(timeoutMilliseconds);
 
-        OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect method called.");
-        var shouldRunCollect = false;
-        var tcs = this.collectionTcs;
+        // A collection which runs while this call waits may take a snapshot of measurements
+        // recorded before the call, so if any collection fails before this call's own collection
+        // completes, the call fails too.
+        var failedCollectionCountAtStart = Volatile.Read(ref this.failedCollectionCount);
 
-        if (tcs == null)
+        OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect method called.");
+        var startedAt = timeoutMilliseconds == Timeout.Infinite ? 0L : Stopwatch.GetTimestamp();
+        var waited = false;
+        TaskCompletionSource<bool> tcs;
+
+        while (true)
         {
+            TaskCompletionSource<bool>? collectionInProgress;
+
             lock (this.newTaskLock)
             {
-                tcs = this.collectionTcs;
+                collectionInProgress = this.collectionTcs;
 
-                if (tcs == null)
+                if (collectionInProgress == null)
                 {
-                    shouldRunCollect = true;
+                    if (waited && timeoutMilliseconds != Timeout.Infinite)
+                    {
+                        // The timeout may have elapsed after the wait ended. Running a collection
+                        // without any time left would take a snapshot it then fails to export.
+                        timeoutMilliseconds = Stopwatch.Remaining(timeoutMilliseconds, startedAt);
+
+                        if (timeoutMilliseconds == 0)
+                        {
+                            OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect failed.");
+                            return false;
+                        }
+                    }
+
                     tcs = new TaskCompletionSource<bool>();
                     this.collectionTcs = tcs;
+                    break;
                 }
             }
-        }
 
-        if (!shouldRunCollect)
-        {
-            return Task.WaitAny([tcs.Task, this.shutdownTcs.Task], timeoutMilliseconds) == 0 && tcs.Task.GetAwaiter().GetResult();
+            // The collection in progress may have taken its snapshot before this call was made,
+            // so its result cannot be used for this call. Wait for it to finish and then run a
+            // new collection. Waiting calls are not queued: when a collection finishes, whichever
+            // call takes the lock first runs the next one, which may be a call made after this one.
+            OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect waiting for the collection in progress to finish.");
+
+            var remainingMilliseconds = timeoutMilliseconds == Timeout.Infinite
+                ? Timeout.Infinite
+                : Stopwatch.Remaining(timeoutMilliseconds, startedAt);
+
+            if (remainingMilliseconds == 0 ||
+                Task.WaitAny([collectionInProgress.Task, this.shutdownTcs.Task], remainingMilliseconds) != 0)
+            {
+                OpenTelemetrySdkEventSource.Log.MetricReaderEvent("MetricReader.Collect failed.");
+                return false;
+            }
+
+            waited = true;
         }
 
         var result = false;
+        bool collectionFailed;
         try
         {
             lock (this.onCollectLock)
@@ -355,8 +394,17 @@ public abstract partial class MetricReader : IDisposable
         }
         finally
         {
-            tcs.TrySetResult(result);
+            if (!result)
+            {
+                Interlocked.Increment(ref this.failedCollectionCount);
+            }
 
+            // Read while this call still holds the slot, so that collections run after this one
+            // cannot affect its result.
+            collectionFailed = Volatile.Read(ref this.failedCollectionCount) != failedCollectionCountAtStart;
+
+            // Free the slot before waking the calls waiting for this collection, so that they
+            // can start the next collection rather than find this one still in progress.
             lock (this.newTaskLock)
             {
                 if (ReferenceEquals(this.collectionTcs, tcs))
@@ -364,7 +412,11 @@ public abstract partial class MetricReader : IDisposable
                     this.collectionTcs = null;
                 }
             }
+
+            tcs.TrySetResult(result);
         }
+
+        result = !collectionFailed;
 
         if (result)
         {
