@@ -354,7 +354,34 @@ appBuilder.Services.AddOptions<OtlpExporterOptions>()
 
 * `TimeoutMilliseconds` : Max waiting time for the backend to process a batch.
 
-The following options are only applicable to `OtlpTraceExporter`:
+The `OtlpExporterOptions.ExportProcessorType` and
+`OtlpExporterOptions.BatchExportProcessorOptions` properties are obsolete. Use
+the signal-specific processor options described below. Existing exporter
+processor settings are still used when the corresponding signal-specific
+settings are not configured.
+
+See the [`TestOtlpExporter.cs`](../../examples/Console/TestOtlpExporter.cs) for
+an example of how to use the exporter.
+
+### ActivityExportProcessorOptions
+
+The `ActivityExportProcessorOptions` class may be used to configure processor
+and batch settings for tracing:
+
+```csharp
+appBuilder.Services.Configure<ActivityExportProcessorOptions>(options =>
+{
+    options.ExportProcessorType = ExportProcessorType.Batch;
+    options.BatchExportProcessorOptions.ScheduledDelayMilliseconds = 2000;
+    options.BatchExportProcessorOptions.MaxExportBatchSize = 256;
+});
+
+appBuilder.Services.AddOpenTelemetry()
+    .WithTracing(builder => builder.AddOtlpExporter());
+```
+
+When using a named OTLP exporter, configure `ActivityExportProcessorOptions`
+with the same name.
 
 * `ExportProcessorType`: Whether the exporter should use [Batch or Simple
   exporting
@@ -372,11 +399,8 @@ The following options are only applicable to `OtlpTraceExporter`:
   being complete. On single-threaded platforms `ForceFlush()` triggers export
   without waiting and returns `false` while exports are still pending.
 
-* `BatchExportProcessorOptions`: Configuration options for the batch exporter.
+* `BatchExportProcessorOptions`: Configuration options for the batch processor.
   Only used if ExportProcessorType is set to Batch.
-
-See the [`TestOtlpExporter.cs`](../../examples/Console/TestOtlpExporter.cs) for
-an example of how to use the exporter.
 
 ### LogRecordExportProcessorOptions
 

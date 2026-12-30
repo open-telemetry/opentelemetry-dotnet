@@ -30,6 +30,11 @@ public class BatchExportActivityProcessorOptions : BatchExportProcessorOptions<A
     {
     }
 
+    internal BatchExportActivityProcessorOptions(BatchExportActivityProcessorOptions defaults)
+        : base(defaults)
+    {
+    }
+
     internal BatchExportActivityProcessorOptions(IConfiguration configuration)
     {
         int? maxQueueSize = null;

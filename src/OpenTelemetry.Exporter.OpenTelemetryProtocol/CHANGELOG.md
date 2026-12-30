@@ -17,6 +17,12 @@ Notes](../../RELEASENOTES.md).
   message for responses missing a gRPC status.
   ([#8243](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8243))
 
+* Obsoleted the processor settings on `OtlpExporterOptions`. Configure
+  `ActivityExportProcessorOptions` for traces or
+  `LogRecordExportProcessorOptions` for logs instead. Existing settings continue
+  to work as fallbacks.
+  ([#8273](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8273))
+
 ## 1.22.0
 
 Released 2026-Dec-14

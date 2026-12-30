@@ -285,6 +285,7 @@ public class OtlpExporterOptions : IOtlpExporterOptions
     /// while exports are still pending.
     /// </para>
     /// </remarks>
+    [Obsolete("Configure ActivityExportProcessorOptions.ExportProcessorType for traces or LogRecordExportProcessorOptions.ExportProcessorType for logs instead.")]
     public ExportProcessorType ExportProcessorType
     {
         get => this.exportProcessorType ?? ExportProcessorType.Batch;
@@ -295,6 +296,7 @@ public class OtlpExporterOptions : IOtlpExporterOptions
     /// Gets or sets the BatchExportProcessor options. Ignored unless ExportProcessorType is Batch.
     /// </summary>
     /// <remarks>Note: This only applies when exporting traces.</remarks>
+    [Obsolete("Configure ActivityExportProcessorOptions.BatchExportProcessorOptions for traces or LogRecordExportProcessorOptions.BatchExportProcessorOptions for logs instead.")]
     public BatchExportProcessorOptions<Activity> BatchExportProcessorOptions
     {
         get => this.batchExportProcessorOptions!;

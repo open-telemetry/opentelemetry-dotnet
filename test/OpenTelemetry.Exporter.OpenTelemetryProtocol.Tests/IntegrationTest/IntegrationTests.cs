@@ -114,10 +114,10 @@ public sealed class IntegrationTests : IDisposable
 
         var exporterOptions = CreateExporterOptions(protocol, scheme, endpoint);
 
-        exporterOptions.ExportProcessorType = exportProcessorType;
-        exporterOptions.BatchExportProcessorOptions = new()
+        var processorOptions = new ActivityExportProcessorOptions
         {
-            ScheduledDelayMilliseconds = ExportIntervalMilliseconds,
+            ExportProcessorType = exportProcessorType,
+            BatchExportProcessorOptions = new() { ScheduledDelayMilliseconds = ExportIntervalMilliseconds },
         };
 
         DelegatingExporter<Activity>? delegatingExporter = null;
@@ -146,7 +146,8 @@ public sealed class IntegrationTests : IDisposable
                     },
                 };
                 return delegatingExporter;
-            }));
+            },
+            processorOptions: processorOptions));
 
         using (var tracerProvider = builder.Build())
         {
@@ -161,7 +162,7 @@ public sealed class IntegrationTests : IDisposable
                 Assert.True(tracerProvider.ForceFlush());
                 AssertExpectedTraces();
             }
-            else if (exporterOptions.ExportProcessorType == ExportProcessorType.Batch)
+            else if (exportProcessorType == ExportProcessorType.Batch)
             {
                 Assert.True(exported.WaitOne(ExportIntervalMilliseconds * 2));
                 AssertExpectedTraces();
