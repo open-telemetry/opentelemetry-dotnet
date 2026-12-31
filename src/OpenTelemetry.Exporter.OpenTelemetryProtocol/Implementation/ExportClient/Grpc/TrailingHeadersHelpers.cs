@@ -33,7 +33,8 @@ internal static class TrailingHeadersHelpers
 #if !NETSTANDARD2_0 && !NETFRAMEWORK
         return responseMessage.TrailingHeaders;
 #else
-        if (responseMessage.RequestMessage.Properties.TryGetValue(ResponseTrailersKey, out var headers) &&
+        if (responseMessage.RequestMessage?.Properties != null &&
+            responseMessage.RequestMessage.Properties.TryGetValue(ResponseTrailersKey, out var headers) &&
             headers is HttpHeaders httpHeaders)
         {
             return httpHeaders;

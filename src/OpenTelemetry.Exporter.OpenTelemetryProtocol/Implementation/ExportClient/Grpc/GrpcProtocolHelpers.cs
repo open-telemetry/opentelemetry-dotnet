@@ -18,6 +18,7 @@
 // limitations under the License.
 
 using System.Globalization;
+using System.Net;
 #if NETFRAMEWORK
 using System.Net.Http;
 #endif
@@ -40,7 +41,9 @@ internal static class GrpcProtocolHelpers
         HttpResponseMessage httpResponse,
         HttpHeaders trailingHeaders,
         out Status status,
-        out HttpHeaders? statusHeaders)
+        out HttpHeaders? statusHeaders,
+        bool fallbackToHeadersWhenTrailersPresent = false,
+        bool throwOnMultipleMessageValues = true)
     {
         try
         {
@@ -50,8 +53,27 @@ internal static class GrpcProtocolHelpers
             var hasTrailingHeaders = trailingHeaders.Any();
 #endif
 
-            statusHeaders = hasTrailingHeaders ? trailingHeaders : httpResponse.Headers;
-            return TryGetStatusCore(statusHeaders, out status);
+            if (!fallbackToHeadersWhenTrailersPresent)
+            {
+                statusHeaders = hasTrailingHeaders ? trailingHeaders : httpResponse.Headers;
+                return TryGetStatusCore(statusHeaders, out status, throwOnMultipleMessageValues);
+            }
+
+            if (hasTrailingHeaders && TryGetStatusCore(trailingHeaders, out status, throwOnMultipleMessageValues))
+            {
+                statusHeaders = trailingHeaders;
+                return true;
+            }
+
+            if (TryGetStatusCore(httpResponse.Headers, out status, throwOnMultipleMessageValues))
+            {
+                statusHeaders = httpResponse.Headers;
+                return true;
+            }
+
+            statusHeaders = null;
+            status = Status.NoReply;
+            return false;
         }
         catch (Exception ex)
         {
@@ -65,7 +87,7 @@ internal static class GrpcProtocolHelpers
     public static Status GetStatusCore(HttpHeaders headers) =>
         TryGetStatusCore(headers, out var status) ? status : Status.NoReply;
 
-    public static bool TryGetStatusCore(HttpHeaders headers, out Status status)
+    public static bool TryGetStatusCore(HttpHeaders headers, out Status status, bool throwOnMultipleMessageValues = true)
     {
         var grpcStatus = GetHeaderValue(headers, StatusTrailer);
 
@@ -83,7 +105,7 @@ internal static class GrpcProtocolHelpers
 
         // grpc-message is optional
         // Always read the gRPC message from the same headers collection as the status
-        var grpcMessage = GetHeaderValue(headers, MessageTrailer);
+        var grpcMessage = GetHeaderValue(headers, MessageTrailer, throwOnMultipleMessageValues);
 
         if (!string.IsNullOrEmpty(grpcMessage))
         {
@@ -96,6 +118,26 @@ internal static class GrpcProtocolHelpers
         status = new Status((StatusCode)statusValue, grpcMessage ?? string.Empty);
         return true;
     }
+
+    // https://grpc.github.io/grpc/core/md_doc_http-grpc-status-mapping.html
+#pragma warning disable IDE0072 // Add missing cases
+    public static StatusCode ResolveGrpcStatusCode(HttpStatusCode httpStatusCode) => httpStatusCode switch
+#pragma warning restore IDE0072 // Add missing cases
+    {
+        HttpStatusCode.BadRequest => StatusCode.Internal,
+        HttpStatusCode.Unauthorized => StatusCode.Unauthenticated,
+        HttpStatusCode.Forbidden => StatusCode.PermissionDenied,
+        HttpStatusCode.NotFound => StatusCode.Unimplemented,
+#if NETSTANDARD2_1_OR_GREATER || NET
+        HttpStatusCode.TooManyRequests => StatusCode.Unavailable,
+#else
+        (HttpStatusCode)429 => StatusCode.Unavailable,
+#endif
+        HttpStatusCode.BadGateway => StatusCode.Unavailable,
+        HttpStatusCode.ServiceUnavailable => StatusCode.Unavailable,
+        HttpStatusCode.GatewayTimeout => StatusCode.Unavailable,
+        _ => StatusCode.Unknown,
+    };
 
     public static string? GetHeaderValue(HttpHeaders? headers, string name, bool throwOnMultipleValues = true)
     {

@@ -17,6 +17,13 @@ Notes](../../RELEASENOTES.md).
   message for responses missing a gRPC status.
   ([#8243](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8243))
 
+* Fixed the OTLP/gRPC exporter treating unsuccessful HTTP responses without a
+  `grpc-status` header or trailer (such as intermediary HTTP 429, 502, 503, and
+  504 responses) as terminal failures with no gRPC status instead of applying
+  the gRPC HTTP-to-gRPC status mapping, while preserving precedence for an
+  explicit `grpc-status` when present.
+  ([#8220](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8220))
+
 ## 1.22.0
 
 Released 2026-Dec-14

@@ -103,14 +103,18 @@ internal static class OtlpRetry
                 return false;
             }
 
-            var throttleDelay = ClampThrottleDelay(GrpcStatusDeserializer.TryGetGrpcRetryDelay(response.GrpcStatusDetailsHeader, response.Status.Value.StatusCode));
-            var retryable = IsGrpcStatusCodeRetryable(response.Status.Value.StatusCode, throttleDelay.HasValue);
+            var grpcThrottleDelay = GrpcStatusDeserializer.TryGetGrpcRetryDelay(
+                response.GrpcStatusDetailsHeader,
+                response.Status.Value.StatusCode);
+            var retryable = IsGrpcStatusCodeRetryable(response.Status.Value.StatusCode, grpcThrottleDelay.HasValue);
 
             if (!retryable)
             {
                 return false;
             }
 
+            var throttleDelay = ClampThrottleDelay(
+                grpcThrottleDelay ?? TryGetHttpRetryDelay(response.HttpResponseHeaders));
             return TryCreateRetryResult(response.DeadlineUtc, throttleDelay, retryDelayMilliseconds, out retryResult);
         }
 

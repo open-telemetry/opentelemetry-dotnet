@@ -17,6 +17,90 @@ internal static class GrpcStatusDeserializer
     private const int WIRETYPE_FIXED32 = 5;
 #pragma warning restore SA1310 // Field names should not contain underscore
 
+    private static readonly UTF8Encoding StrictUtf8Encoding = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    internal static bool TryValidateExportResponsePayload(byte[] data, int length)
+    {
+        try
+        {
+            using var stream = new MemoryStream(data, 0, length, writable: false);
+            while (stream.Position < length)
+            {
+                var rawTag = (ulong)DecodeVarint(stream, rejectTenthByteOverflow: true);
+                if (rawTag > uint.MaxValue || (rawTag >> 3) == 0)
+                {
+                    return false;
+                }
+
+                var tag = (uint)rawTag;
+                var fieldNumber = tag >> 3;
+                var wireType = tag & 0x7;
+                if (fieldNumber == 1)
+                {
+                    // partial_success message field in Export{Trace,Logs,Metrics,Profiles}ServiceResponse.
+                    if (wireType != WIRETYPE_LENGTH_DELIMITED)
+                    {
+                        return false;
+                    }
+
+                    var subLength = DecodeBoundedLength(stream, length);
+                    var subEnd = stream.Position + subLength;
+                    while (stream.Position < subEnd)
+                    {
+                        var subRawTag = (ulong)DecodeVarint(stream, rejectTenthByteOverflow: true);
+                        if (subRawTag > uint.MaxValue || (subRawTag >> 3) == 0)
+                        {
+                            return false;
+                        }
+
+                        var subTag = (uint)subRawTag;
+                        var subFieldNumber = subTag >> 3;
+                        var subWireType = subTag & 0x7;
+                        switch (subFieldNumber)
+                        {
+                            case 1: // rejected_* (int64)
+                                if (subWireType != WIRETYPE_VARINT)
+                                {
+                                    return false;
+                                }
+
+                                _ = DecodeVarint(stream, rejectTenthByteOverflow: true);
+                                break;
+                            case 2: // error_message (string)
+                                if (subWireType != WIRETYPE_LENGTH_DELIMITED)
+                                {
+                                    return false;
+                                }
+
+                                var strLength = DecodeBoundedLength(stream, subEnd);
+                                _ = StrictUtf8Encoding.GetCharCount(data, (int)stream.Position, strLength);
+                                stream.Position += strLength;
+                                break;
+                            default:
+                                SkipFieldBounded(stream, subEnd, subWireType);
+                                break;
+                        }
+
+                        if (stream.Position > subEnd)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                else
+                {
+                    SkipFieldBounded(stream, length, wireType);
+                }
+            }
+
+            return stream.Position == length;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     internal static TimeSpan? TryGetGrpcRetryDelay(string? grpcStatusDetailsHeader, StatusCode? grpcStatus = null)
     {
         try
@@ -221,7 +305,7 @@ internal static class GrpcStatusDeserializer
         return (uint)DecodeVarint(stream);
     }
 
-    private static long DecodeVarint(Stream stream)
+    private static long DecodeVarint(Stream stream, bool rejectTenthByteOverflow = false)
     {
         long result = 0;
         int shift = 0;
@@ -234,6 +318,14 @@ internal static class GrpcStatusDeserializer
                 throw new EndOfStreamException();
             }
 
+            // Google.Protobuf's CodedInputStream ignores bits 1..6 on a 10th varint byte, which TryGetGrpcRetryDelay
+            // matches for grpc-status-details-bin compatibility (verified by GrpcStatusDeserializerFuzzTests), while
+            // strict OTLP response payload validation rejects any 10th byte whose payload exceeds bit 63.
+            if (shift == 63 && ((b & 0b_1000_0000) != 0 || (rejectTenthByteOverflow && b > 1)))
+            {
+                throw new InvalidDataException("Invalid varint");
+            }
+
             result |= (long)(b & 0b_0111_1111) << shift;
             if ((b & 0b_1000_0000) == 0)
             {
@@ -241,10 +333,6 @@ internal static class GrpcStatusDeserializer
             }
 
             shift += 7;
-            if (shift >= 64)
-            {
-                throw new InvalidDataException("Invalid varint");
-            }
         }
     }
 
@@ -294,6 +382,54 @@ internal static class GrpcStatusDeserializer
                 stream.Position += length;
                 break;
             case WIRETYPE_FIXED32:
+                stream.Position += 4;
+                break;
+            default:
+                throw new InvalidDataException($"Unknown wire type: {wireType}");
+        }
+    }
+
+    private static int DecodeBoundedLength(Stream stream, long endPosition)
+    {
+        var length = DecodeVarint(stream, rejectTenthByteOverflow: true);
+        if (length < 0 || length > endPosition - stream.Position)
+        {
+            throw new InvalidDataException($"Invalid length: {length}.");
+        }
+
+        return (int)length;
+    }
+
+    private static void SkipFieldBounded(Stream stream, long endPosition, uint wireType)
+    {
+        switch (wireType)
+        {
+            case WIRETYPE_VARINT:
+                _ = DecodeVarint(stream, rejectTenthByteOverflow: true);
+                if (stream.Position > endPosition)
+                {
+                    throw new EndOfStreamException();
+                }
+
+                break;
+            case WIRETYPE_FIXED64:
+                if (endPosition - stream.Position < 8)
+                {
+                    throw new EndOfStreamException();
+                }
+
+                stream.Position += 8;
+                break;
+            case WIRETYPE_LENGTH_DELIMITED:
+                var length = DecodeBoundedLength(stream, endPosition);
+                stream.Position += length;
+                break;
+            case WIRETYPE_FIXED32:
+                if (endPosition - stream.Position < 4)
+                {
+                    throw new EndOfStreamException();
+                }
+
                 stream.Position += 4;
                 break;
             default:
