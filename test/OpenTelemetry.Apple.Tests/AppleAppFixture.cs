@@ -39,11 +39,13 @@ public sealed class AppleAppFixture : IAsyncLifetime
     private const string BundleIdentifier = "io.opentelemetry.dotnet.apple";
     private const string ResultsDirectoryName = "TestResults";
 
+    private const int MaxInstallAttempts = 3;
+
     private static readonly TimeSpan BuildTimeout = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan SimulatorBootTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan SimulatorCommandTimeout = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan SimulatorInstallTimeout = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan SimulatorInstallTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan TestRunTimeout = TimeSpan.FromMinutes(5);
 
     private readonly StringBuilder log = new();
@@ -421,17 +423,32 @@ public sealed class AppleAppFixture : IAsyncLifetime
             this.simulatorBootedByFixture = simulator;
         }
 
-        int installExitCode;
+        // The simulators of the 'xcode-27' runner images register each runtime twice and,
+        // some time after a simulator boots, remove the duplicate, which can take down the
+        // booted simulator so that 'simctl install' never returns. A rebooted simulator
+        // works, so reboot it and try again (see https://github.com/actions/runner-images/issues/14946
+        // and https://github.com/actions/runner-images/issues/15334).
+        this.Run("xcrun", ["simctl", "runtime", "list"], repoRoot, SimulatorCommandTimeout);
 
-        try
+        var installExitCode = 0;
+
+        for (var attempt = 1; ; attempt++)
         {
-            (installExitCode, _, _) = this.Run("xcrun", ["simctl", "install", simulator, appBundle], repoRoot, SimulatorInstallTimeout);
-        }
-        catch (TimeoutException ex)
-        {
-            // The first app management command after the first boot of a new simulator
-            // occasionally never returns, so reboot the simulator and try once more.
-            this.log.AppendLine(ex.Message).AppendLine("Rebooting the simulator and retrying the install.");
+            try
+            {
+                (installExitCode, _, _) = this.Run("xcrun", ["simctl", "install", simulator, appBundle], repoRoot, SimulatorInstallTimeout);
+
+                if (installExitCode == 0 || attempt == MaxInstallAttempts)
+                {
+                    break;
+                }
+
+                this.log.AppendLine(CultureInfo.InvariantCulture, $"'simctl install' failed with exit code {installExitCode}. Rebooting the simulator and retrying the install.");
+            }
+            catch (TimeoutException ex) when (attempt < MaxInstallAttempts)
+            {
+                this.log.AppendLine(ex.Message).AppendLine("Rebooting the simulator and retrying the install.");
+            }
 
             this.Run("xcrun", ["simctl", "shutdown", simulator], repoRoot, SimulatorCommandTimeout);
 
@@ -439,8 +456,6 @@ public sealed class AppleAppFixture : IAsyncLifetime
             {
                 return;
             }
-
-            (installExitCode, _, _) = this.Run("xcrun", ["simctl", "install", simulator, appBundle], repoRoot, SimulatorCommandTimeout);
         }
 
         if (installExitCode != 0)

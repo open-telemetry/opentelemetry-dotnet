@@ -154,4 +154,30 @@ public static class ResourceBuilderExtensions
             .AddDetectorInternal(sp => new OtelEnvResourceDetector(GetConfiguration(sp, OtelEnvResourceDetector.EnvVarKey)))
             .AddDetectorInternal(sp => new OtelServiceNameEnvVarDetector(GetConfiguration(sp, OtelServiceNameEnvVarDetector.EnvVarKey)));
     }
+
+    /// <summary>
+    /// Adds the operational criticality of the service to a <see cref="ResourceBuilder"/>
+    /// following <a
+    /// href="https://github.com/open-telemetry/semantic-conventions/blob/v1.46.0/docs/registry/attributes/service.md#service-criticality">semantic
+    /// conventions</a>.
+    /// </summary>
+    /// <param name="resourceBuilder"><see cref="ResourceBuilder"/>.</param>
+    /// <param name="serviceCriticality">The operational criticality of the service. The recommended values are: <c>low</c>, <c>medium</c>, <c>high</c>, and <c>critical</c>.</param>
+    /// <returns>Returns <see cref="ResourceBuilder"/> for chaining.</returns>
+    public static ResourceBuilder AddServiceCriticality(
+        this ResourceBuilder resourceBuilder,
+        string serviceCriticality)
+    {
+        Guard.ThrowIfNull(resourceBuilder);
+        Guard.ThrowIfNullOrEmpty(serviceCriticality);
+
+        var resourceAttributes = new Dictionary<string, object>(1)
+        {
+            [ResourceSemanticConventions.AttributeServiceCriticality] = serviceCriticality,
+        };
+
+#pragma warning disable CA1062 // Validate arguments of public methods - needed for netstandard2.1
+        return resourceBuilder.AddResource(new Resource(resourceAttributes, SchemaUrls.Get(SemanticConventionsVersion.Current)));
+#pragma warning restore CA1062 // Validate arguments of public methods - needed for netstandard2.1
+    }
 }

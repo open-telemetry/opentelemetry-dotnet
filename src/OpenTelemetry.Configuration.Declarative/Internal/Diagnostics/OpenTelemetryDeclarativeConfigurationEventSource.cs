@@ -226,4 +226,23 @@ internal sealed class OpenTelemetryDeclarativeConfigurationEventSource : EventSo
         Level = EventLevel.Warning)]
     public void SamplerReplacedByCode(string filePath, string propertyPath, long line, long column, string replacingSamplerType) =>
         this.WriteEvent(49, filePath, propertyPath, line, column, replacingSamplerType);
+
+    [Event(
+        50,
+        Message = "Declarative config: the propagator from '{0}' is in effect: {1}.",
+        Level = EventLevel.Informational)]
+    public void PropagatorApplied(string filePath, string propagators) => this.WriteEvent(50, filePath, propagators);
+
+    [Event(
+        51,
+        Message = "Declarative config: the propagator in '{0}' ({1}) is not used because a propagator set in code takes precedence. The propagator in use is of type '{2}'.",
+        Level = EventLevel.Warning)]
+    public void PropagatorSetByCodeKept(string filePath, string documentPropagators, string codePropagatorType) =>
+        this.WriteEvent(51, filePath, documentPropagators, codePropagatorType);
+
+    [Event(
+        52,
+        Message = "Declarative config: '{0}' has no 'propagator', or it is empty. The schema specifies a no-op propagator in that case, but the process's propagator was left unchanged. To state the propagator, set 'propagator.composite_list' to 'tracecontext,baggage' or 'none'.",
+        Level = EventLevel.Warning)]
+    public void PropagatorNotSpecified(string filePath) => this.WriteEvent(52, filePath);
 }

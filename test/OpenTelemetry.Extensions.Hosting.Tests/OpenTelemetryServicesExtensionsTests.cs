@@ -287,6 +287,52 @@ public class OpenTelemetryServicesExtensionsTests
     }
 
     [Fact]
+    public void AddOpenTelemetry_WithTracing_ActivitySourcesEnabledUsingTracingBuilderPropagatesUnsampledLocalParentTest()
+    {
+        var sourceName = Utils.GetCurrentMethodName();
+        List<Activity> exportedItems = [];
+
+        var services = new ServiceCollection();
+
+        services.AddTracing(builder => builder.EnableTracing(sourceName));
+
+        // The default sampler is ParentBased(AlwaysOn), so a new root would be recorded.
+        services.AddOpenTelemetry().WithTracing(builder => builder.AddInMemoryExporter(exportedItems));
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var tracerProvider = serviceProvider.GetRequiredService<TracerProvider>();
+
+        using var source = new ActivitySource(sourceName);
+
+        var parent = new ActivityContext(
+            ActivityTraceId.CreateRandom(),
+            ActivitySpanId.CreateRandom(),
+            ActivityTraceFlags.None,
+            isRemote: false);
+
+        Activity.Current = null;
+
+        // The parent is local and not recorded, and is not the current activity.
+        using (var child = source.StartActivity("child", ActivityKind.Internal, parent))
+        {
+            Assert.NotNull(child);
+            Assert.False(child.IsAllDataRequested);
+            Assert.False(child.Recorded);
+            Assert.Equal(parent.TraceId, child.TraceId);
+            Assert.Equal(parent.SpanId, child.ParentSpanId);
+
+            // The decision is propagated, rather than the grandchild being sampled as a new root.
+            using var grandchild = source.StartActivity("grandchild");
+            Assert.Null(grandchild);
+        }
+
+        tracerProvider.ForceFlush();
+
+        Assert.Empty(exportedItems);
+    }
+
+    [Fact]
     public void AddOpenTelemetry_WithTracing_ActivitySourcesEnabledUsingConfigurationTest()
     {
         var sourceName = Utils.GetCurrentMethodName();

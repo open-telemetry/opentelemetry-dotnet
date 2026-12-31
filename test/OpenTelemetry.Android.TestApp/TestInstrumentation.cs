@@ -7,7 +7,7 @@ using Microsoft.Testing.Platform.Builder;
 using Microsoft.Testing.Platform.Extensions;
 using Microsoft.Testing.Platform.Extensions.Messages;
 
-[assembly: Parallelize(Scope = ExecutionScope.MethodLevel)]
+[assembly: DoNotParallelize]
 
 namespace OpenTelemetry.Android.TestApp;
 

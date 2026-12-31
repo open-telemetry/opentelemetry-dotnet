@@ -35,6 +35,7 @@ internal static class SupportManifest
         YamlKeys.FileFormat,
         YamlKeys.Disabled,
         YamlKeys.LogLevel,
+        YamlKeys.Propagator,
         ResourceAttributes,
         ResourceAttributesList,
 

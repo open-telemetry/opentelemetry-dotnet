@@ -860,7 +860,7 @@ public sealed class DeclarativeConfigurationDocumentAccessorTests
         var events = listener.Messages.Where(e => e.EventId is ConfiguredPropertyNotAppliedEventId or DevelopmentPropertyNotAppliedEventId).ToList();
         Assert.All(events, e => Assert.Equal(EventLevel.Error, e.Level));
         Assert.Equal(
-            ["attribute_limits", "propagator", "meter_provider", "logger_provider"],
+            ["attribute_limits", "meter_provider", "logger_provider"],
             events.Select(e => (string)e.Payload![1]!));
         Assert.All(events, e => Assert.Equal(filePath.DisplayPath, e.Payload![0]));
         Assert.All(events, e => Assert.Equal(1L, e.Payload![3]));
@@ -871,7 +871,7 @@ public sealed class DeclarativeConfigurationDocumentAccessorTests
     {
         using var yamlFile = DeclarativeYamlTestFile.CreateYamlFile("""
             file_format: "1.2"
-            propagator:
+            meter_provider:
             """);
         var accessor = new DeclarativeConfigurationDocumentAccessor(new FilePath(yamlFile.Path));
 
@@ -915,7 +915,7 @@ public sealed class DeclarativeConfigurationDocumentAccessorTests
     {
         using var yamlFile = DeclarativeYamlTestFile.CreateYamlFile("""
             file_format: "1.2"
-            propagator:
+            meter_provider:
             """);
 
         using var listener = CreateVerboseListener();

@@ -114,6 +114,16 @@ public class ActivityExportProcessorSelfObservabilityTests
         // Subsequent spans will overflow the queue (size=1).
         StartAndStopActivities(source, 5);
 
+        // The drops must be visible on the next collection without depending on the
+        // processor's worker, export, flush or shutdown, so collect while the
+        // exporter is still blocked and before the processor is flushed.
+        meterProvider.ForceFlush();
+
+        var pendingPoints = GetMetricPoints(exportedMetrics);
+        Assert.True(pendingPoints.Single(p => HasTagValue(p, "error.type", "queue_full")).GetSumLong() > 0);
+
+        exportedMetrics.Clear();
+
         // Release the exporter so the flush can complete.
         allowExport.Set();
         processor.ForceFlush();

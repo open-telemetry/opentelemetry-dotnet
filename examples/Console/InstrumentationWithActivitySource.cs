@@ -27,6 +27,15 @@ internal sealed class InstrumentationWithActivitySource : IDisposable
         this.server.Dispose();
     }
 
+    // The HTTP semantic conventions define request and response headers as string array attributes
+    // named http.request.header.<key> and http.response.header.<key>, where <key> is the lowercase header name.
+    private static string GetHeaderAttributeName(string direction, string headerName)
+    {
+#pragma warning disable CA1308 // The semantic conventions require the header name to be normalized to lowercase.
+        return $"http.{direction}.header.{headerName.ToLowerInvariant()}";
+#pragma warning restore CA1308
+    }
+
     private sealed class SampleServer : IDisposable
     {
         private readonly HttpListener listener = new();
@@ -53,8 +62,13 @@ internal sealed class InstrumentationWithActivitySource : IDisposable
                         var headerKeys = context.Request.Headers.AllKeys;
                         foreach (var headerKey in headerKeys)
                         {
-                            var headerValue = context.Request.Headers[headerKey];
-                            activity?.SetTag($"http.header.{headerKey}", headerValue);
+                            if (headerKey is null)
+                            {
+                                continue;
+                            }
+
+                            var headerValues = context.Request.Headers.GetValues(headerKey);
+                            activity?.SetTag(GetHeaderAttributeName("request", headerKey), headerValues);
                         }
 
                         string requestContent;
@@ -117,7 +131,7 @@ internal sealed class InstrumentationWithActivitySource : IDisposable
                             using var response = await client.PostAsync(new Uri(url, UriKind.Absolute), content, cancellationToken).ConfigureAwait(false);
                             activity?.AddEvent(new ActivityEvent("PostAsync:Ended"));
 
-                            activity?.SetTag("http.status_code", (int)response.StatusCode);
+                            activity?.SetTag("http.response.status_code", (int)response.StatusCode);
 
                             var responseContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                             activity?.SetTag("response.content", responseContent);
@@ -125,14 +139,7 @@ internal sealed class InstrumentationWithActivitySource : IDisposable
 
                             foreach (var header in response.Headers)
                             {
-                                if (header.Value is IEnumerable<object> enumerable)
-                                {
-                                    activity?.SetTag($"http.header.{header.Key}", string.Join(",", enumerable));
-                                }
-                                else
-                                {
-                                    activity?.SetTag($"http.header.{header.Key}", header.Value.ToString());
-                                }
+                                activity?.SetTag(GetHeaderAttributeName("response", header.Key), header.Value.ToArray());
                             }
                         }
 
