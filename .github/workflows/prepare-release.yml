@@ -47,7 +47,7 @@ jobs:
 
     steps:
     - name: Generate GitHub App token
-      uses: actions/create-github-app-token@v3.4.0
+      uses: actions/create-github-app-token@v3.5.0
       id: otelbot-token
       with:
         client-id: ${{ vars.OTELBOT_DOTNET_CLIENT_ID }}
@@ -99,7 +99,7 @@ jobs:
 
     steps:
     - name: Generate GitHub App token
-      uses: actions/create-github-app-token@v3.4.0
+      uses: actions/create-github-app-token@v3.5.0
       id: otelbot-token
       with:
         client-id: ${{ vars.OTELBOT_DOTNET_CLIENT_ID }}
@@ -146,7 +146,7 @@ jobs:
 
     steps:
     - name: Generate GitHub App token
-      uses: actions/create-github-app-token@v3.4.0
+      uses: actions/create-github-app-token@v3.5.0
       id: otelbot-token
       with:
         client-id: ${{ vars.OTELBOT_DOTNET_CLIENT_ID }}
@@ -200,7 +200,7 @@ jobs:
 
     steps:
     - name: Generate GitHub App token
-      uses: actions/create-github-app-token@v3.4.0
+      uses: actions/create-github-app-token@v3.5.0
       id: otelbot-token
       with:
         client-id: ${{ vars.OTELBOT_DOTNET_CLIENT_ID }}
@@ -255,7 +255,7 @@ jobs:
 
     steps:
     - name: Generate GitHub App token
-      uses: actions/create-github-app-token@v3.4.0
+      uses: actions/create-github-app-token@v3.5.0
       id: otelbot-token
       with:
         client-id: ${{ vars.OTELBOT_DOTNET_CLIENT_ID }}

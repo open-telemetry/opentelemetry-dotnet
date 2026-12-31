@@ -26,7 +26,7 @@ jobs:
       shell: pwsh
       env:
         # renovate: datasource=nuget depName=docfx
-        DOCFX_VERSION: '2.78.5'
+        DOCFX_VERSION: '2.82.0'
       run: dotnet tool install -g docfx --version ${env:DOCFX_VERSION}
 
     - name: Build docfx
