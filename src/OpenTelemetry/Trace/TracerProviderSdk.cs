@@ -35,7 +35,7 @@ internal sealed class TracerProviderSdk : TracerProvider
 
     private IDisposable? selfDiagnosticsRegistration;
     private volatile bool samplerShutdown;
-#if !NET10_0
+#if NET11_0_OR_GREATER || NETFRAMEWORK
     private OpenTelemetryTracingListener.TracerProviderBridge? tracingBridge;
 #endif
 
@@ -252,7 +252,7 @@ internal sealed class TracerProviderSdk : TracerProvider
             ActivitySource.AddActivityListener(activityListener);
             this.listener = activityListener;
 
-#if !NET10_0
+#if NET11_0_OR_GREATER || NETFRAMEWORK
             this.tracingBridge = OpenTelemetryTracingListener.Attach(serviceProvider!, this);
 #endif
 
@@ -384,7 +384,7 @@ internal sealed class TracerProviderSdk : TracerProvider
 
         this.Instrumentations.Clear();
 
-#if !NET10_0
+#if NET11_0_OR_GREATER || NETFRAMEWORK
         this.DetachTracingBridge();
 #endif
 
@@ -415,7 +415,7 @@ internal sealed class TracerProviderSdk : TracerProvider
 
                 this.Instrumentations.Clear();
 
-#if !NET10_0
+#if NET11_0_OR_GREATER || NETFRAMEWORK
                 // Stop forwarding from the listener owned by ActivitySourceFactory before
                 // the sampler and processors are disposed, as it outlives this provider.
                 this.DetachTracingBridge();
@@ -749,14 +749,14 @@ internal sealed class TracerProviderSdk : TracerProvider
         return ActivitySamplingResult.PropagationData;
     }
 
-#if !NET10_0
+#if NET11_0_OR_GREATER || NETFRAMEWORK
     private void DetachTracingBridge()
         => this.tracingBridge?.Detach(this);
 #endif
 
     private void DisposeBuiltState(TracerProviderBuilderSdk state)
     {
-#if !NET10_0
+#if NET11_0_OR_GREATER || NETFRAMEWORK
         this.DetachTracingBridge();
 #endif
 
