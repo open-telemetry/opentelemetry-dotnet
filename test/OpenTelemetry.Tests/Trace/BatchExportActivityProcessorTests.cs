@@ -190,7 +190,7 @@ public class BatchExportActivityProcessorTests
             OnExportFunc = batch =>
             {
                 // Do not finish the export until ForceFlush() is about to wait for it
-                _ = SpinWait.SpinUntil(() => context.IsWaiting, TimeSpan.FromSeconds(30));
+                _ = SpinWait.SpinUntil(() => context.WaitCount > 0, TimeSpan.FromSeconds(30));
 
                 exporterThread = Thread.CurrentThread;
                 Volatile.Write(ref exported, true);
@@ -214,24 +214,105 @@ public class BatchExportActivityProcessorTests
 
         processor.OnEnd(activity);
 
-        // Act
-        var original = SynchronizationContext.Current;
-        SynchronizationContext.SetSynchronizationContext(context);
-
-        bool result;
-
         try
         {
-            result = processor.ForceFlush(30_000);
+            // Act
+            var result = ForceFlush(processor, 30_000, context);
+
+            // Assert
+            Assert.True(result);
+            Assert.Equal([true], context.WaitsSignaled);
         }
         finally
         {
-            SynchronizationContext.SetSynchronizationContext(original);
+            // Disposing the processor does not stop the worker
+            processor.Shutdown(30_000);
         }
+    }
 
-        // Assert
-        Assert.True(result);
-        Assert.Equal([true], context.WaitsSignaled);
+    [Theory]
+    [InlineData(Timeout.Infinite)]
+    [InlineData(30_000)]
+    public async Task CheckForceFlushSucceedsWhenConcurrentForceFlushResetsNotification(int timeoutMilliseconds)
+    {
+        // Arrange
+        var firstContext = new WaitNotificationSynchronizationContext();
+        var secondContext = new WaitNotificationSynchronizationContext();
+
+        var exportCount = 0;
+        var notificationReset = false;
+        var releaseSecondExport = false;
+
+        using var exporter = new DelegatingExporter<Activity>
+        {
+            OnExportFunc = batch =>
+            {
+                // The first export finishes once both callers are about to wait, and
+                // the second one only once the first caller has finished its flush.
+                _ = Interlocked.Increment(ref exportCount) == 1
+                    ? SpinWait.SpinUntil(() => firstContext.WaitCount > 0 && secondContext.WaitCount > 0, TimeSpan.FromSeconds(30))
+                    : SpinWait.SpinUntil(() => Volatile.Read(ref releaseSecondExport), TimeSpan.FromSeconds(30));
+
+                return ExportResult.Success;
+            },
+        };
+
+        // The second caller resets the notification each time before it waits, so once it has been
+        // woken by the first export and is waiting again, that notification has been reset.
+        secondContext.BeforeWait = () =>
+        {
+            if (secondContext.WaitsSignaled.Contains(true))
+            {
+                Volatile.Write(ref notificationReset, true);
+            }
+
+            return true;
+        };
+
+        // Hold the first caller at its wait until then, so that it misses the notification
+        firstContext.BeforeWait = () => SpinWait.SpinUntil(() => Volatile.Read(ref notificationReset), TimeSpan.FromSeconds(30));
+
+        using var processor = new BatchActivityExportProcessor(
+            exporter,
+            maxQueueSize: 4,
+            maxExportBatchSize: 1,
+            scheduledDelayMilliseconds: 100_000);
+
+        using var firstActivity = new Activity("first") { ActivityTraceFlags = ActivityTraceFlags.Recorded };
+        using var secondActivity = new Activity("second") { ActivityTraceFlags = ActivityTraceFlags.Recorded };
+
+        try
+        {
+            // Act
+            processor.OnEnd(firstActivity);
+
+            var firstFlush = RunOnDedicatedThreadAsync(() => ForceFlush(processor, timeoutMilliseconds, firstContext));
+
+            // The first caller must only be waiting for the first activity
+            Assert.True(SpinWait.SpinUntil(() => firstContext.WaitCount > 0, TimeSpan.FromSeconds(30)));
+
+            processor.OnEnd(secondActivity);
+
+            var secondFlush = RunOnDedicatedThreadAsync(() => ForceFlush(processor, timeoutMilliseconds, secondContext));
+
+            // Assert
+            Assert.True(await WaitForCompletionAsync(firstFlush));
+
+            // The notification was missed, so the flush can only have completed by polling
+            Assert.Equal([false], firstContext.WaitsSignaled);
+            Assert.False(secondFlush.IsCompleted);
+
+            Volatile.Write(ref releaseSecondExport, true);
+
+            Assert.True(await WaitForCompletionAsync(secondFlush));
+            Assert.Equal(2, processor.ProcessedCount);
+        }
+        finally
+        {
+            // Never leave the exporter blocked, even if an assertion failed
+            Volatile.Write(ref releaseSecondExport, true);
+            processor.Shutdown(30_000);
+        }
     }
 
     [Theory]
@@ -301,7 +382,7 @@ public class BatchExportActivityProcessorTests
         // ...and completes once the in-flight call exits.
         processor.ExitOnEnd(token);
 
-        Assert.True(await WaitForShutdownAsync(shutdown));
+        Assert.True(await WaitForCompletionAsync(shutdown));
     }
 
     [Fact]
@@ -321,7 +402,7 @@ public class BatchExportActivityProcessorTests
 
         // The in-flight call never exits so shutdown must give up waiting
         // for it once the caller's budget is exhausted rather than hang.
-        await WaitForShutdownAsync(shutdown);
+        await WaitForCompletionAsync(shutdown);
 
         Assert.True(Stopwatch.GetElapsedTime(startedAt) >= TimeSpan.FromMilliseconds(timeoutMilliseconds));
 
@@ -369,7 +450,7 @@ public class BatchExportActivityProcessorTests
 
             var shutdown = RunOnDedicatedThreadAsync(() => processor.Shutdown());
 
-            Assert.True(await WaitForShutdownAsync(shutdown));
+            Assert.True(await WaitForCompletionAsync(shutdown));
 
             await Task.WhenAll(workers);
         }
@@ -457,6 +538,21 @@ public class BatchExportActivityProcessorTests
         Assert.Equal(DateTime.MaxValue, exporter.ExportDeadlineUtc);
     }
 
+    private static bool ForceFlush(BatchActivityExportProcessor processor, int timeoutMilliseconds, SynchronizationContext context)
+    {
+        var original = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(context);
+
+        try
+        {
+            return processor.ForceFlush(timeoutMilliseconds);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(original);
+        }
+    }
+
     private static Task<bool> RunOnDedicatedThreadAsync(Func<bool> action)
         => Task.Factory.StartNew(
             action,
@@ -464,13 +560,13 @@ public class BatchExportActivityProcessorTests
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default);
 
-    private static async Task<bool> WaitForShutdownAsync(Task<bool> shutdown)
+    private static async Task<bool> WaitForCompletionAsync(Task<bool> operation)
     {
         var timeout = Task.Delay(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
-        Assert.Same(shutdown, await Task.WhenAny(shutdown, timeout));
+        Assert.Same(operation, await Task.WhenAny(operation, timeout));
 
-        return await shutdown;
+        return await operation;
     }
 
     private static async Task WaitForMinimumCountAsync(List<Activity> collection, int minimum)
@@ -499,7 +595,7 @@ public class BatchExportActivityProcessorTests
     /// </summary>
     private sealed class WaitNotificationSynchronizationContext : SynchronizationContext
     {
-        private volatile bool isWaiting;
+        private volatile int waitCount;
 
         public WaitNotificationSynchronizationContext()
         {
@@ -508,7 +604,10 @@ public class BatchExportActivityProcessorTests
 
         public Func<bool>? BeforeWait { get; set; }
 
-        public bool IsWaiting => this.isWaiting;
+        /// <summary>
+        /// Gets the number of waits which have been started.
+        /// </summary>
+        public int WaitCount => this.waitCount;
 
         /// <summary>
         /// Gets whether each wait was signaled, rather than timing out.
@@ -517,9 +616,10 @@ public class BatchExportActivityProcessorTests
 
         public override int Wait(nint[] waitHandles, bool waitAll, int millisecondsTimeout)
         {
-            this.isWaiting = true;
+            // Only written by the one thread which uses the context
+            this.waitCount++;
 
-            Assert.True(this.BeforeWait?.Invoke());
+            Assert.True(this.BeforeWait?.Invoke() ?? true);
 
             var result = base.Wait(waitHandles, waitAll, millisecondsTimeout);
 
