@@ -351,6 +351,178 @@ public class OtlpGrpcExportClientTests
             h => h.Key == "grpc-encoding" && h.Value.Contains("gzip"));
     }
 
+#if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
+    [Fact]
+    public void SendExportRequest_GrpcExport_ZstdCompression_PayloadDecompressesToOriginalProtobuf()
+    {
+        const int CompressedGrpcPayloadEventId = 37;
+
+        var protobufPayload = "grpc test payload for compression"u8.ToArray();
+        var buffer = BuildGrpcFrame(protobufPayload);
+
+        using var listener = new TestEventListener(OpenTelemetryProtocolExporterEventSource.Log, EventLevel.Verbose);
+        using var testHandler = new TestGrpcMessageHandler();
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = CreateZstdExportClient(httpClient);
+
+        var response = exportClient.SendExportRequest(
+            buffer,
+            buffer.Length,
+            DateTime.UtcNow.AddSeconds(10),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(response.Success);
+
+        Assert.NotNull(testHandler.CapturedRequestBytes);
+        var content = testHandler.CapturedRequestBytes;
+
+        Assert.Equal(1, content[0]);
+
+        var compressedLength = (int)BinaryPrimitives.ReadUInt32BigEndian(content.AsSpan(1, 4));
+        Assert.Equal(content.Length - GrpcHeaderSize, compressedLength);
+
+        using (var input = new MemoryStream(content, GrpcHeaderSize, compressedLength))
+        using (var zstd = new ZstandardStream(input, CompressionMode.Decompress))
+        using (var output = new MemoryStream())
+        {
+            zstd.CopyTo(output);
+            Assert.Equal(protobufPayload, output.ToArray());
+        }
+
+        Assert.NotNull(testHandler.CapturedRequestHeaders);
+        Assert.Contains(
+            testHandler.CapturedRequestHeaders,
+            h => h.Key == "grpc-encoding" && h.Value.Contains("zstd"));
+
+        var compressedEvent = Assert.Single(listener.Messages, e => e.EventId == CompressedGrpcPayloadEventId);
+
+        Assert.NotNull(compressedEvent.Payload);
+        Assert.Equal("zstd", compressedEvent.Payload[0]);
+        Assert.Equal((long)buffer.Length, compressedEvent.Payload[1]);
+        Assert.Equal((long)content.Length, compressedEvent.Payload[2]);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("identity,gzip")]
+    [InlineData("identity, gzip, zstdx")]
+    public void SendExportRequest_GrpcExport_ZstdCompression_Unimplemented_RetriesWithGzipAndThenUsesGzip(string? acceptEncoding)
+    {
+        const int ZstdCompressionRejectedEventId = 49;
+
+        var buffer = BuildGrpcFrame("grpc test payload for compression"u8.ToArray());
+
+        using var listener = new TestEventListener(OpenTelemetryProtocolExporterEventSource.Log, EventLevel.Warning);
+        using var testHandler = new GrpcEncodingMessageHandler(encoding => encoding == "zstd" ? StatusCode.Unimplemented : StatusCode.OK, acceptEncoding is null ? null : [acceptEncoding]);
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = CreateZstdExportClient(httpClient);
+
+        var response = exportClient.SendExportRequest(buffer, buffer.Length, DateTime.UtcNow.AddSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.True(response.Success);
+        Assert.Equal(["zstd", "gzip"], testHandler.GrpcEncodings);
+        Assert.Contains(listener.Messages, e => e.EventId == ZstdCompressionRejectedEventId);
+        Assert.Equal(OtlpExportCompression.GZip, exportClient.Compression);
+
+        response = exportClient.SendExportRequest(buffer, buffer.Length, DateTime.UtcNow.AddSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.True(response.Success);
+        Assert.Equal(["zstd", "gzip", "gzip"], testHandler.GrpcEncodings);
+    }
+
+    [Theory]
+    [InlineData("zstd", false)]
+    [InlineData("zstd", true)]
+    [InlineData("identity,gzip,zstd", false)]
+    [InlineData("identity,gzip,zstd", true)]
+    [InlineData("identity, ZSTD ,gzip", false)]
+    [InlineData("identity, ZSTD ,gzip", true)]
+    public void SendExportRequest_GrpcExport_ZstdCompression_UnimplementedWhileZstdIsAdvertised_DoesNotRetryWithGzip(
+        string acceptEncoding,
+        bool acceptEncodingsInTrailers)
+    {
+        var buffer = BuildGrpcFrame("grpc test payload for compression"u8.ToArray());
+
+        // The receiver supports zstd, so the error is unrelated to the compression used.
+        using var testHandler = new GrpcEncodingMessageHandler(_ => StatusCode.Unimplemented, [acceptEncoding], acceptEncodingsInTrailers);
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = CreateZstdExportClient(httpClient);
+
+        var response = exportClient.SendExportRequest(buffer, buffer.Length, DateTime.UtcNow.AddSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+        Assert.Equal(["zstd"], testHandler.GrpcEncodings);
+        Assert.Equal(OtlpExportCompression.Zstd, exportClient.Compression);
+    }
+
+    [Theory]
+    [InlineData("identity", "gzip", false, true)]
+    [InlineData("identity", "gzip", true, true)]
+    [InlineData("identity", "zstd", false, false)]
+    [InlineData("identity", "zstd", true, false)]
+    [InlineData("zstd", "gzip", false, false)]
+    [InlineData("zstd", "gzip", true, false)]
+    public void SendExportRequest_GrpcExport_ZstdCompression_UnimplementedWithRepeatedAcceptEncodingFields_RetriesWithGzipOnlyIfZstdIsNotAdvertised(
+        string firstEncoding,
+        string secondEncoding,
+        bool acceptEncodingsInTrailers,
+        bool retriesWithGzip)
+    {
+        var buffer = BuildGrpcFrame("grpc test payload for compression"u8.ToArray());
+
+        // The header is sent as two fields, which must be treated as one list rather than as an error.
+        using var testHandler = new GrpcEncodingMessageHandler(
+            encoding => encoding == "zstd" ? StatusCode.Unimplemented : StatusCode.OK,
+            [firstEncoding, secondEncoding],
+            acceptEncodingsInTrailers);
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = CreateZstdExportClient(httpClient);
+
+        var response = exportClient.SendExportRequest(buffer, buffer.Length, DateTime.UtcNow.AddSeconds(10), TestContext.Current.CancellationToken);
+
+        if (retriesWithGzip)
+        {
+            Assert.True(response.Success);
+            Assert.Equal(["zstd", "gzip"], testHandler.GrpcEncodings);
+            Assert.Equal(OtlpExportCompression.GZip, exportClient.Compression);
+        }
+        else
+        {
+            var grpcResponse = Assert.IsType<ExportClientGrpcResponse>(response);
+            Assert.False(grpcResponse.Success);
+
+            // Not the retryable Unavailable status that an exception reading the header would produce
+            Assert.Equal(StatusCode.Unimplemented, grpcResponse.Status?.StatusCode);
+            Assert.Equal(["zstd"], testHandler.GrpcEncodings);
+            Assert.Equal(OtlpExportCompression.Zstd, exportClient.Compression);
+        }
+    }
+
+    [Theory]
+    [InlineData((int)StatusCode.InvalidArgument)]
+    [InlineData((int)StatusCode.Unavailable)]
+    public void SendExportRequest_GrpcExport_ZstdCompression_OtherFailure_DoesNotRetryWithGzip(int statusCode)
+    {
+        var buffer = BuildGrpcFrame("grpc test payload for compression"u8.ToArray());
+
+        using var testHandler = new GrpcEncodingMessageHandler(_ => (StatusCode)statusCode);
+        using var httpClient = new HttpClient(testHandler, disposeHandler: false);
+
+        var exportClient = CreateZstdExportClient(httpClient);
+
+        var response = exportClient.SendExportRequest(buffer, buffer.Length, DateTime.UtcNow.AddSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.False(response.Success);
+        Assert.Equal(["zstd"], testHandler.GrpcEncodings);
+        Assert.Equal(OtlpExportCompression.Zstd, exportClient.Compression);
+    }
+#endif
+
     [Fact]
     public void SendExportRequest_Timeout_ReturnsRetryableDeadlineExceededResponse()
     {
@@ -659,6 +831,18 @@ public class OtlpGrpcExportClientTests
         return frame;
     }
 
+#if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
+    private static OtlpGrpcExportClient CreateZstdExportClient(HttpClient httpClient) =>
+        new(
+            new OtlpExporterOptions
+            {
+                Endpoint = new Uri("http://localhost:4317"),
+                Compression = OtlpExportCompression.Zstd,
+            },
+            httpClient,
+            string.Empty);
+#endif
+
     private static byte[] Decompress(byte[] compressed)
     {
         using var input = new MemoryStream(compressed);
@@ -835,6 +1019,46 @@ public class OtlpGrpcExportClientTests
             public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         }
     }
+
+#if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
+    private sealed class GrpcEncodingMessageHandler(
+        Func<string?, StatusCode> getStatusCode,
+        string[]? acceptEncodings = null,
+        bool acceptEncodingsInTrailers = false) : HttpMessageHandler
+    {
+        public List<string?> GrpcEncodings { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var encoding = request.Headers.TryGetValues("grpc-encoding", out var values) ? values.SingleOrDefault() : null;
+
+            this.GrpcEncodings.Add(encoding);
+
+            var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = new ByteArrayContent([]),
+            };
+
+            // The status is only read from the response headers if there are no trailers,
+            // so it must be sent in the same place as the accepted encodings.
+            var headers = acceptEncodingsInTrailers ? response.TrailingHeaders : response.Headers;
+
+            headers.Add("grpc-status", ((int)getStatusCode(encoding)).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+            if (acceptEncodings != null)
+            {
+                // Each value is sent as a separate field
+                foreach (var acceptEncoding in acceptEncodings)
+                {
+                    headers.Add("grpc-accept-encoding", acceptEncoding);
+                }
+            }
+
+            return Task.FromResult(response);
+        }
+    }
+#endif
 
     private sealed class TestGrpcMessageHandler : HttpMessageHandler
     {
