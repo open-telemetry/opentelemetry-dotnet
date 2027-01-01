@@ -183,8 +183,11 @@ internal sealed class MeterProviderSdk : MeterProvider
                 }
             };
 
-            // Everything double
-            this.listener.SetMeasurementEventCallback<double>(MeasurementRecordedDouble);
+            // Everything double.
+            // Static lambdas are used rather than method groups because, on Windows x64 with AVX, the
+            // method group was measured to cost ~100ns more per measurement when recording two or more
+            // tags directly from a loop.
+            this.listener.SetMeasurementEventCallback<double>(static (instrument, value, tags, state) => MeasurementRecordedDouble(instrument, value, tags, state));
             this.listener.SetMeasurementEventCallback<float>(static (instrument, value, tags, state) => MeasurementRecordedDouble(instrument, value, tags, state));
 
             // Everything long
