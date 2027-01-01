@@ -176,6 +176,64 @@ public class BatchExportActivityProcessorTests
         }
     }
 
+    [Fact]
+    public void CheckForceFlushDoesNotMissExportFinishingBeforeWait()
+    {
+        // Arrange
+        var context = new WaitNotificationSynchronizationContext();
+
+        Thread? exporterThread = null;
+        var exported = false;
+
+        using var exporter = new DelegatingExporter<Activity>
+        {
+            OnExportFunc = batch =>
+            {
+                // Do not finish the export until ForceFlush() is about to wait for it
+                _ = SpinWait.SpinUntil(() => context.IsWaiting, TimeSpan.FromSeconds(30));
+
+                exporterThread = Thread.CurrentThread;
+                Volatile.Write(ref exported, true);
+
+                return ExportResult.Success;
+            },
+        };
+
+        // Once ForceFlush() is committed to waiting, hold it there until the worker has
+        // finished the export, sent its notification and gone back to waiting for work.
+        context.BeforeWait = () => SpinWait.SpinUntil(
+            () => Volatile.Read(ref exported) && exporterThread!.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin),
+            TimeSpan.FromSeconds(30));
+
+        using var processor = new BatchActivityExportProcessor(exporter, scheduledDelayMilliseconds: 100_000);
+
+        using var activity = new Activity("start")
+        {
+            ActivityTraceFlags = ActivityTraceFlags.Recorded,
+        };
+
+        processor.OnEnd(activity);
+
+        // Act
+        var original = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(context);
+
+        bool result;
+
+        try
+        {
+            result = processor.ForceFlush(30_000);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(original);
+        }
+
+        // Assert
+        Assert.True(result);
+        Assert.Equal([true], context.WaitsSignaled);
+    }
+
     [Theory]
     [InlineData(Timeout.Infinite)]
     [InlineData(0)]
@@ -434,5 +492,40 @@ public class BatchExportActivityProcessorTests
         where T : class
     {
         public override ExportResult Export(in Batch<T> batch) => ExportResult.Failure;
+    }
+
+    /// <summary>
+    /// A <see cref="SynchronizationContext"/> which is notified when its thread waits for a <see cref="WaitHandle"/>.
+    /// </summary>
+    private sealed class WaitNotificationSynchronizationContext : SynchronizationContext
+    {
+        private volatile bool isWaiting;
+
+        public WaitNotificationSynchronizationContext()
+        {
+            this.SetWaitNotificationRequired();
+        }
+
+        public Func<bool>? BeforeWait { get; set; }
+
+        public bool IsWaiting => this.isWaiting;
+
+        /// <summary>
+        /// Gets whether each wait was signaled, rather than timing out.
+        /// </summary>
+        public List<bool> WaitsSignaled { get; } = [];
+
+        public override int Wait(nint[] waitHandles, bool waitAll, int millisecondsTimeout)
+        {
+            this.isWaiting = true;
+
+            Assert.True(this.BeforeWait?.Invoke());
+
+            var result = base.Wait(waitHandles, waitAll, millisecondsTimeout);
+
+            this.WaitsSignaled.Add(result != WaitHandle.WaitTimeout);
+
+            return result;
+        }
     }
 }

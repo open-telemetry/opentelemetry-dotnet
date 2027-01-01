@@ -92,8 +92,8 @@ internal sealed class BatchExportThreadWorker<T> : BatchExportWorker<T>
         var initialTimeoutMilliseconds = timeoutMilliseconds;
         long? timestamp = timeoutMilliseconds == Timeout.Infinite ? null : Stopwatch.GetTimestamp();
 
-        // There is a chance that the export thread finished processing all the data from the queue,
-        // and signaled before we enter wait here, use polling to prevent being blocked indefinitely.
+        // Another thread flushing at the same time can reset the notification before this thread
+        // starts waiting for it, so use polling to prevent being blocked indefinitely.
         const int pollingMilliseconds = 1000;
 
         while (true)
@@ -114,6 +114,15 @@ internal sealed class BatchExportThreadWorker<T> : BatchExportWorker<T>
 
             try
             {
+                // Reset before checking the count, so that an export which finishes after the
+                // check leaves the notification set and the wait below returns immediately.
+                this.dataExportedNotification.Reset();
+
+                if (this.ExportedCount >= head)
+                {
+                    return true;
+                }
+
                 WaitHandle.WaitAny(triggers, timeout);
             }
             catch (ObjectDisposedException)
@@ -195,8 +204,9 @@ internal sealed class BatchExportThreadWorker<T> : BatchExportWorker<T>
 
             try
             {
+                // This is reset by WaitForExport(), not here, as otherwise a thread which
+                // has not started waiting yet would miss the notification.
                 this.dataExportedNotification.Set();
-                this.dataExportedNotification.Reset();
             }
             catch (ObjectDisposedException)
             {
