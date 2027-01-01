@@ -39,7 +39,8 @@ internal sealed class AggregatorStore
     // This holds the reclaimed MetricPoints that are available for reuse.
     private readonly Queue<int>? availableMetricPoints;
 
-    private readonly ConcurrentDictionary<Tags, int> tagsToMetricPointIndexDictionary;
+    // Only used for cumulative aggregation. Delta aggregation uses TagsToMetricPointIndexDictionaryDelta.
+    private readonly ConcurrentDictionary<Tags, int>? tagsToMetricPointIndexDictionary;
 
 #if NET
     // Alternate lookup that resolves a MetricPoint directly from the incoming
@@ -174,15 +175,6 @@ internal sealed class AggregatorStore
             ? cardinalityLimit * 2
             : int.MaxValue;
 
-#if NET
-        this.tagsToMetricPointIndexDictionary = new(concurrencyLevel, capacity, comparer: TagsComparer.Instance);
-
-        this.tagsToMetricPointIndexLookup =
-            this.tagsToMetricPointIndexDictionary.GetAlternateLookup<ReadOnlySpan<KeyValuePair<string, object?>>>();
-#else
-        this.tagsToMetricPointIndexDictionary = new(concurrencyLevel, capacity);
-#endif
-
         // Always reclaim unused MetricPoints for Delta aggregation temporality
         if (this.OutputDelta)
         {
@@ -218,6 +210,15 @@ internal sealed class AggregatorStore
         }
         else
         {
+#if NET
+            this.tagsToMetricPointIndexDictionary = new(concurrencyLevel, capacity, comparer: TagsComparer.Instance);
+
+            this.tagsToMetricPointIndexLookup =
+                this.tagsToMetricPointIndexDictionary.GetAlternateLookup<ReadOnlySpan<KeyValuePair<string, object?>>>();
+#else
+            this.tagsToMetricPointIndexDictionary = new(concurrencyLevel, capacity);
+#endif
+
             this.lookupAggregatorStore = this.LookupAggregatorStore;
         }
     }
@@ -714,7 +715,7 @@ internal sealed class AggregatorStore
     {
         var givenTags = new Tags(tagKeysAndValues);
 
-        if (!this.tagsToMetricPointIndexDictionary.TryGetValue(givenTags, out var aggregatorIndex))
+        if (!this.tagsToMetricPointIndexDictionary!.TryGetValue(givenTags, out var aggregatorIndex))
         {
             if (length > 1)
             {
