@@ -50,7 +50,10 @@ internal sealed class OpenTelemetryMetricsListener : IMetricsListener, IDisposab
         LongHandler = MeterProviderSdk.MeasurementRecordedLong,
         FloatHandler = (instrument, value, tags, state)
             => MeterProviderSdk.MeasurementRecordedDouble(instrument, value, tags, state),
-        DoubleHandler = MeterProviderSdk.MeasurementRecordedDouble,
+
+        // Not a method group for the same reason as the callbacks in MeterProviderSdk.
+        DoubleHandler = static (instrument, value, tags, state)
+            => MeterProviderSdk.MeasurementRecordedDouble(instrument, value, tags, state),
     };
 
     public bool InstrumentPublished(Instrument instrument, out object? userState)
