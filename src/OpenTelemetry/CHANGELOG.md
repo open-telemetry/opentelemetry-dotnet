@@ -29,7 +29,7 @@ Notes](../../RELEASENOTES.md).
 
 * Fixed `ForceFlush` intermittently taking up to one second longer than needed
   when using a batch export processor with an exporter which completes quickly.
-  ([#NNNN](https://github.com/open-telemetry/opentelemetry-dotnet/pull/NNNN))
+  ([#8289](https://github.com/open-telemetry/opentelemetry-dotnet/pull/8289))
 
 ## 1.22.0
 
