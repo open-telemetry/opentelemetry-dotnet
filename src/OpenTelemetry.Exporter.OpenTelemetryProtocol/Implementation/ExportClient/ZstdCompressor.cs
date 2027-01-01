@@ -88,6 +88,8 @@ internal sealed class ZstdCompressor
     [UnsupportedOSPlatform("wasi")]
     private static ZstandardStream CreateStream(Stream destination, ZstandardEncoder encoder, int sourceLength)
     {
+        // The stream does not own the encoder, so disposing of the stream resets the encoder for reuse
+        // rather than disposing of it. Callers must dispose of the encoder if disposing of the stream throws.
         var zstd = new ZstandardStream(destination, encoder, leaveOpen: true);
 
         // Pledging the size up front writes a single frame that records the content size, and lets
@@ -113,8 +115,6 @@ internal sealed class ZstdCompressor
             encoder.Dispose();
             return;
         }
-
-        encoder.Reset();
 
         if (Interlocked.CompareExchange(ref this.cachedEncoder, encoder, null) != null)
         {

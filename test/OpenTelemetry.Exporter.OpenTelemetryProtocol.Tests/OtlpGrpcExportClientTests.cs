@@ -434,15 +434,20 @@ public class OtlpGrpcExportClientTests
     }
 
     [Theory]
-    [InlineData("zstd")]
-    [InlineData("identity,gzip,zstd")]
-    [InlineData("identity, ZSTD ,gzip")]
-    public void SendExportRequest_GrpcExport_ZstdCompression_UnimplementedWhileZstdIsAdvertised_DoesNotRetryWithGzip(string acceptEncoding)
+    [InlineData("zstd", false)]
+    [InlineData("zstd", true)]
+    [InlineData("identity,gzip,zstd", false)]
+    [InlineData("identity,gzip,zstd", true)]
+    [InlineData("identity, ZSTD ,gzip", false)]
+    [InlineData("identity, ZSTD ,gzip", true)]
+    public void SendExportRequest_GrpcExport_ZstdCompression_UnimplementedWhileZstdIsAdvertised_DoesNotRetryWithGzip(
+        string acceptEncoding,
+        bool acceptEncodingsInTrailers)
     {
         var buffer = BuildGrpcFrame("grpc test payload for compression"u8.ToArray());
 
         // The receiver supports zstd, so the error is unrelated to the compression used.
-        using var testHandler = new GrpcEncodingMessageHandler(_ => StatusCode.Unimplemented, [acceptEncoding]);
+        using var testHandler = new GrpcEncodingMessageHandler(_ => StatusCode.Unimplemented, [acceptEncoding], acceptEncodingsInTrailers);
         using var httpClient = new HttpClient(testHandler, disposeHandler: false);
 
         var exportClient = CreateZstdExportClient(httpClient);
@@ -455,12 +460,16 @@ public class OtlpGrpcExportClientTests
     }
 
     [Theory]
-    [InlineData("identity", "gzip", true)]
-    [InlineData("identity", "zstd", false)]
-    [InlineData("zstd", "gzip", false)]
+    [InlineData("identity", "gzip", false, true)]
+    [InlineData("identity", "gzip", true, true)]
+    [InlineData("identity", "zstd", false, false)]
+    [InlineData("identity", "zstd", true, false)]
+    [InlineData("zstd", "gzip", false, false)]
+    [InlineData("zstd", "gzip", true, false)]
     public void SendExportRequest_GrpcExport_ZstdCompression_UnimplementedWithRepeatedAcceptEncodingFields_RetriesWithGzipOnlyIfZstdIsNotAdvertised(
         string firstEncoding,
         string secondEncoding,
+        bool acceptEncodingsInTrailers,
         bool retriesWithGzip)
     {
         var buffer = BuildGrpcFrame("grpc test payload for compression"u8.ToArray());
@@ -468,7 +477,8 @@ public class OtlpGrpcExportClientTests
         // The header is sent as two fields, which must be treated as one list rather than as an error.
         using var testHandler = new GrpcEncodingMessageHandler(
             encoding => encoding == "zstd" ? StatusCode.Unimplemented : StatusCode.OK,
-            [firstEncoding, secondEncoding]);
+            [firstEncoding, secondEncoding],
+            acceptEncodingsInTrailers);
         using var httpClient = new HttpClient(testHandler, disposeHandler: false);
 
         var exportClient = CreateZstdExportClient(httpClient);
@@ -1011,7 +1021,10 @@ public class OtlpGrpcExportClientTests
     }
 
 #if NET11_0_OR_GREATER && OPENTELEMETRY_EXPORTER_OPENTELEMETRYPROTOCOL_EXPERIMENTAL_FEATURES_EXPOSED
-    private sealed class GrpcEncodingMessageHandler(Func<string?, StatusCode> getStatusCode, string[]? acceptEncodings = null) : HttpMessageHandler
+    private sealed class GrpcEncodingMessageHandler(
+        Func<string?, StatusCode> getStatusCode,
+        string[]? acceptEncodings = null,
+        bool acceptEncodingsInTrailers = false) : HttpMessageHandler
     {
         public List<string?> GrpcEncodings { get; } = [];
 
@@ -1027,14 +1040,18 @@ public class OtlpGrpcExportClientTests
                 Content = new ByteArrayContent([]),
             };
 
-            response.Headers.Add("grpc-status", ((int)getStatusCode(encoding)).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            // The status is only read from the response headers if there are no trailers,
+            // so it must be sent in the same place as the accepted encodings.
+            var headers = acceptEncodingsInTrailers ? response.TrailingHeaders : response.Headers;
+
+            headers.Add("grpc-status", ((int)getStatusCode(encoding)).ToString(System.Globalization.CultureInfo.InvariantCulture));
 
             if (acceptEncodings != null)
             {
                 // Each value is sent as a separate field
                 foreach (var acceptEncoding in acceptEncodings)
                 {
-                    response.Headers.Add("grpc-accept-encoding", acceptEncoding);
+                    headers.Add("grpc-accept-encoding", acceptEncoding);
                 }
             }
 
